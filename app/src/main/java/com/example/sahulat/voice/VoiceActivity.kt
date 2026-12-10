@@ -23,12 +23,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -42,6 +44,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.sahulat.R
+import com.example.sahulat.assist.AssistSettings
+import com.example.sahulat.assist.OnlineSettings
+import com.example.sahulat.assist.localIntent
+import com.example.sahulat.assist.mayShareQuery
 import com.example.sahulat.ui.theme.SahulatTheme
 
 class VoiceActivity : ComponentActivity() {
@@ -52,6 +58,10 @@ class VoiceActivity : ComponentActivity() {
     private var startOnResume = false
     private var generation = 0
     private var isSuccessful = false
+    private var textMode by mutableStateOf(false)
+    private var reviewing by mutableStateOf(false)
+    private var question by mutableStateOf("")
+    private lateinit var assistSettings: AssistSettings
     private lateinit var language: VoiceLanguage
     private val timeout = Runnable { fail(R.string.voice_failed) }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -69,16 +79,47 @@ class VoiceActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        assistSettings = AssistSettings(this)
         language = VoicePreferences(this).language
-        startOnResume = savedInstanceState == null && receiver != null
+        val settingsOnly = intent.getBooleanExtra(OPEN_ONLINE_SETTINGS, false)
+        textMode = intent.getBooleanExtra(OPEN_TEXT, false)
+        startOnResume = savedInstanceState == null && receiver != null && !textMode && !settingsOnly
         setContent {
             SahulatTheme {
                 Scaffold { insets ->
                     Column(
-                        Modifier.fillMaxSize().padding(insets).padding(24.dp).verticalScroll(rememberScrollState()),
+                        Modifier.fillMaxSize().padding(insets).imePadding().padding(24.dp)
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text(stringResource(R.string.voice_input), style = MaterialTheme.typography.headlineMedium)
+                        val title = when {
+                            settingsOnly -> R.string.ai_settings
+                            textMode || reviewing -> R.string.ai_ask
+                            else -> R.string.voice_input
+                        }
+                        Text(stringResource(title), style = MaterialTheme.typography.headlineMedium)
+                        if (settingsOnly) {
+                            OnlineSettings(assistSettings, ::finish)
+                        } else if (textMode || reviewing) {
+                            OutlinedTextField(question, { question = it.take(240) },
+                                label = { Text(stringResource(R.string.ai_question)) },
+                                modifier = Modifier.fillMaxWidth())
+                            if (reviewing) {
+                                Text(stringResource(R.string.ai_review))
+                                Button(onClick = { deliver(true) }, enabled = mayShareQuery(question),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                    Text(stringResource(R.string.ai_send))
+                                }
+                                if (question.isNotBlank() && !mayShareQuery(question)) {
+                                    Text(stringResource(R.string.ai_private))
+                                }
+                            }
+                            OutlinedButton(onClick = { if (reviewing) deliver(false) else submit(question) },
+                                enabled = question.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text(stringResource(if (reviewing) R.string.ai_local else R.string.ai_ask))
+                            }
+                        } else {
                         Text(
                             stringResource(stage), style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -97,6 +138,13 @@ class VoiceActivity : ComponentActivity() {
                         ) {
                             Text(stringResource(if (stage == R.string.voice_listening) R.string.voice_done_speaking
                                 else R.string.voice_tap_speak))
+                        }
+                        if (receiver != null) OutlinedButton(onClick = {
+                            disposeRecognizer()
+                            textMode = true
+                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text(stringResource(R.string.ai_type))
+                        }
                         }
                         OutlinedButton(onClick = ::finish, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text(stringResource(R.string.assistant_close))
@@ -183,12 +231,7 @@ class VoiceActivity : ComponentActivity() {
                     }
                     val understood = LocalVoiceIntent.parse(heard) != VoiceIntent.Unknown
                     debug("recognizer result ${language.tag} understood=$understood")
-                    val callback = receiver
-                    if (callback != null) {
-                        isSuccessful = true
-                        callback.send(RESULT_OK, Bundle().apply { putString(RESULT_TEXT, heard.take(240)) })
-                        finish()
-                    } else {
+                    if (receiver != null) submit(heard) else {
                         stage = if (understood) R.string.voice_response else R.string.voice_unknown
                     }
                 }
@@ -207,6 +250,25 @@ class VoiceActivity : ComponentActivity() {
         } catch (_: RuntimeException) {
             fail(R.string.voice_failed)
         }
+    }
+
+    private fun submit(text: String) {
+        question = text.trim().take(240)
+        if (localIntent(question) == VoiceIntent.Unknown && assistSettings.connection() != null) {
+            reviewing = true
+        } else {
+            deliver(false)
+        }
+    }
+
+    private fun deliver(share: Boolean) {
+        if (isSuccessful || question.isBlank() || share && !mayShareQuery(question)) return
+        isSuccessful = true
+        receiver?.send(RESULT_OK, Bundle().apply {
+            putString(RESULT_TEXT, question)
+            putBoolean(RESULT_SHARE, share)
+        })
+        finish()
     }
 
     private fun fail(message: Int) {
@@ -231,5 +293,8 @@ class VoiceActivity : ComponentActivity() {
     companion object {
         internal const val RETURN_RECEIVER = "voice_receiver"
         internal const val RESULT_TEXT = "voice_result"
+        internal const val RESULT_SHARE = "voice_share"
+        internal const val OPEN_TEXT = "voice_open_text"
+        internal const val OPEN_ONLINE_SETTINGS = "voice_online_settings"
     }
 }

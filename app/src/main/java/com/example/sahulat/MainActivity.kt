@@ -99,6 +99,13 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     voiceSettings = {
+                        OutlinedButton(
+                            onClick = {
+                                startActivity(Intent(this, VoiceActivity::class.java)
+                                    .putExtra(VoiceActivity.OPEN_ONLINE_SETTINGS, true))
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text(stringResource(R.string.ai_settings)) }
                         VoiceSettings(voicePreferences, voice, ::recreate, ::openVoiceDownloads) {
                             startActivity(Intent(this, VoiceActivity::class.java))
                         }

@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.example.sahulat.R
+import com.example.sahulat.assist.assistId
 import com.example.sahulat.guidance.AssistanceMode
 import com.example.sahulat.guidance.FareKind
 import com.example.sahulat.guidance.GuidanceExplanations
@@ -35,6 +36,9 @@ internal class AssistantPanel(
     private val onEnd: () -> Unit,
     private val onClose: () -> Unit,
     private val onSpeak: () -> Unit,
+    private val onType: () -> Unit,
+    private val onOnlineSettings: () -> Unit,
+    private val onCancelOnline: () -> Unit,
     private val onReplay: () -> Unit,
     private val onPauseSpeech: () -> Unit,
     private val onMute: () -> Unit,
@@ -44,6 +48,7 @@ internal class AssistantPanel(
     private enum class Page { MAIN, GOALS, FARES, REVIEW, CONTROLS, MORE }
 
     private data class FareCard(
+        val id: String,
         val category: String,
         val vehicle: Vehicle,
         val amount: String,
@@ -70,6 +75,9 @@ internal class AssistantPanel(
         val voiceEnabled: Boolean,
         val speechPaused: Boolean,
         val voiceNote: Int?,
+        val onlineBusy: Boolean,
+        val hasConversation: Boolean,
+        val answerRides: List<String>,
     )
 
     private val pale = Color.rgb(226, 245, 234)
@@ -132,12 +140,15 @@ internal class AssistantPanel(
         voiceEnabled: Boolean,
         speechPaused: Boolean,
         voiceNote: Int?,
+        onlineBusy: Boolean,
+        hasConversation: Boolean,
+        answerRides: List<String>,
     ) {
         val recommendation = plan.advice?.option
         val unavailable = context.getString(R.string.value_unavailable)
         val fares = screen.options.map {
             FareCard(
-                it.category, it.vehicle,
+                it.assistId, it.category, it.vehicle,
                 it.fare?.let { fare ->
                     context.getString(R.string.fare_amount, fare.currency, fare.amount.toPlainString())
                 } ?: unavailable,
@@ -156,7 +167,7 @@ internal class AssistantPanel(
             },
             fares, GuidanceExplanations.recommendationNotes(context, plan.advice),
             GuidanceExplanations.concepts(screen, mode), GuidanceExplanations.reviewValues(context, screen),
-            voiceMessage, voiceEnabled, speechPaused, voiceNote,
+            voiceMessage, voiceEnabled, speechPaused, voiceNote, onlineBusy, hasConversation, answerRides,
         )
         val before = presentation
         presentation = updated
@@ -169,7 +180,8 @@ internal class AssistantPanel(
             Page.MORE -> before?.clear != updated.clear || before.status != updated.status ||
                 before.continuous != updated.continuous ||
                 before.voiceEnabled != updated.voiceEnabled || before.speechPaused != updated.speechPaused ||
-                before.voiceNote != updated.voiceNote
+                before.voiceNote != updated.voiceNote || before.onlineBusy != updated.onlineBusy ||
+                before.hasConversation != updated.hasConversation
         }
         if (relevantChange) render()
     }
@@ -183,6 +195,7 @@ internal class AssistantPanel(
     }
 
     fun showVoiceReview() = show(Page.REVIEW, announcePage = false)
+    fun showAnswer() = show(Page.MAIN, announcePage = false)
 
     fun setAvailableRoom(width: Int, height: Int) {
         val compact = height < context.dp(200)
@@ -251,6 +264,9 @@ internal class AssistantPanel(
             if (active && !state.continuous) onRequestHelp() else onSessionAction()
         })
         if (compact) addContext()
+        if (state.onlineBusy) {
+            body.addSpaced(button(context.getString(R.string.ai_cancel), AssistantIcon.CLOSE, onClick = onCancelOnline))
+        }
         if (state.voiceEnabled) body.addSpaced(button(context.getString(R.string.voice_replay), AssistantIcon.SPEAKER, onClick = onReplay))
         val goal = button(context.getString(shortGoal(state.goal)), goalIcon(state.goal)) { show(Page.GOALS) }
         goal.contentDescription = context.getString(R.string.assistant_goal, context.getString(state.goal.label))
@@ -258,7 +274,11 @@ internal class AssistantPanel(
         mode.contentDescription = context.getString(R.string.panel_mode_action, context.getString(state.mode.label))
         body.addSpaced(pair(goal, mode))
 
-        val recommended = state.fares.firstOrNull { it.recommended }
+        state.answerRides.mapNotNull { id -> state.fares.firstOrNull { it.id == id && !it.obscured } }.forEach { fare ->
+            body.addSpaced(infoCard(if (fare.vehicle == Vehicle.MOTORCYCLE) AssistantIcon.MOTO else AssistantIcon.CAR,
+                fare.category, fare.amount, emphasized = fare.id == state.answerRides.firstOrNull()))
+        }
+        val recommended = state.fares.firstOrNull { it.recommended && it.id !in state.answerRides }
         if (recommended != null) {
             body.addSpaced(button(context.getString(R.string.panel_recommend, recommended.category, recommended.summaryAmount),
                 AssistantIcon.CHECK) { show(Page.FARES) })
@@ -347,8 +367,10 @@ internal class AssistantPanel(
         }
         body.addSpaced(button(context.getString(R.string.panel_controls), AssistantIcon.HELP) { show(Page.CONTROLS) })
         body.addSpaced(button(context.getString(R.string.panel_review), AssistantIcon.REVIEW) { show(Page.REVIEW) })
+        body.addSpaced(button(context.getString(R.string.ai_type), AssistantIcon.HELP, onClick = onType))
+        body.addSpaced(button(context.getString(R.string.ai_settings), AssistantIcon.SETTINGS, onClick = onOnlineSettings))
         if (state.clear) body.addSpaced(button(context.getString(R.string.assistant_clear), AssistantIcon.CLOSE, onClick = onClear))
-        if (state.status != GuidanceStatus.IDLE) {
+        if (state.status != GuidanceStatus.IDLE || state.hasConversation || state.onlineBusy) {
             body.addSpaced(button(context.getString(R.string.assistant_end), AssistantIcon.CLOSE, onClick = onEnd))
         }
     }

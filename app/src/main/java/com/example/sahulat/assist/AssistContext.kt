@@ -1,0 +1,204 @@
+package com.example.sahulat.assist
+
+import com.example.sahulat.guidance.AirConditioning
+import com.example.sahulat.guidance.AssistanceMode
+import com.example.sahulat.guidance.Fare
+import com.example.sahulat.guidance.GuidanceGoal
+import com.example.sahulat.guidance.GuidanceTarget
+import com.example.sahulat.guidance.InDriveScreen
+import com.example.sahulat.guidance.RideOption
+import com.example.sahulat.guidance.SemanticScreen
+import com.example.sahulat.guidance.TaskPhase
+import com.example.sahulat.guidance.Vehicle
+import com.example.sahulat.voice.LocalVoiceIntent
+import com.example.sahulat.voice.VoiceIntent
+import java.math.BigDecimal
+import java.util.Locale
+
+internal enum class AssistIntent {
+    GUIDE, RECOMMEND, COMPARE, SAVINGS, BUDGET, EXPLAIN, FARE, PAYMENT, REVIEW, COMFORT,
+    PRICE_REASON, CHOICE, CLARIFY, UNAVAILABLE, UNRELATED,
+}
+
+internal enum class VehiclePreference { ANY, CAR, MOTORCYCLE, NO_MOTORCYCLE }
+internal enum class Clarification { NONE, BUDGET, VEHICLE, AC, REFERENCE }
+internal enum class DestinationIntent { HOSPITAL }
+
+internal data class RidePreferences(
+    val budgetPkr: Int? = null,
+    val vehicle: VehiclePreference = VehiclePreference.ANY,
+    val acRequired: Boolean = false,
+) {
+    val active get() = budgetPkr != null || vehicle != VehiclePreference.ANY || acRequired
+
+    fun updated(by: AssistDecision) = RidePreferences(
+        if (by.clearBudget) null else by.budgetPkr ?: budgetPkr,
+        by.vehicle ?: vehicle,
+        by.acRequired ?: acRequired,
+    )
+
+    fun withGoal(goal: GuidanceGoal): RidePreferences = when (goal) {
+        GuidanceGoal.AC_CAR -> copy(vehicle = VehiclePreference.CAR, acRequired = true)
+        GuidanceGoal.AFFORDABLE_CAR -> copy(vehicle = VehiclePreference.CAR)
+        else -> this
+    }
+
+    fun matches(option: RideOption): Boolean {
+        val vehicleMatches = when (vehicle) {
+            VehiclePreference.ANY -> true
+            VehiclePreference.CAR -> option.vehicle == Vehicle.CAR
+            VehiclePreference.MOTORCYCLE -> option.vehicle == Vehicle.MOTORCYCLE
+            VehiclePreference.NO_MOTORCYCLE -> option.vehicle == Vehicle.CAR
+        }
+        val limit = budgetPkr
+        return vehicleMatches && (!acRequired || option.airConditioning == AirConditioning.YES) &&
+            (limit == null || option.fare?.let { it.isRupees && it.amount <= limit.toBigDecimal() } == true)
+    }
+}
+
+internal data class AssistMemory(
+    val preferences: RidePreferences = RidePreferences(),
+    val recentRides: List<String> = emptyList(),
+    val recentControl: GuidanceTarget? = null,
+    val clarification: Clarification = Clarification.NONE,
+    val destination: DestinationIntent? = null,
+) {
+    fun onScreen(context: AssistContext) = copy(
+        recentRides = recentRides.filter { id -> context.rides.any { it.id == id && it.visible } },
+        recentControl = recentControl?.takeIf { it in context.controls },
+    )
+}
+
+internal data class AssistDecision(
+    val intent: AssistIntent,
+    val goal: GuidanceGoal? = null,
+    val budgetPkr: Int? = null,
+    val clearBudget: Boolean = false,
+    val vehicle: VehiclePreference? = null,
+    val acRequired: Boolean? = null,
+    val target: GuidanceTarget? = null,
+    val rides: List<String> = emptyList(),
+    val cheaperAlternative: Boolean = false,
+    val clarification: Clarification = Clarification.NONE,
+) {
+    fun grounded(context: AssistContext, query: String): Boolean =
+        (target == null || target in context.controls) &&
+            rides.size <= 2 && rides.distinct() == rides &&
+            rides.all { ref -> context.rides.any { it.id == ref && it.visible } } &&
+            (budgetPkr == null || budgetPkr in queryNumbers(query) && budgetPkr in 1..1_000_000) &&
+            !(clearBudget && budgetPkr != null) &&
+            (intent != AssistIntent.EXPLAIN || target != null) &&
+            (intent != AssistIntent.CLARIFY || clarification != Clarification.NONE)
+}
+
+internal data class AssistRide(
+    val id: String,
+    val vehicle: Vehicle,
+    val ac: AirConditioning,
+    val fare: Fare?,
+    val visible: Boolean,
+    val selected: Boolean,
+)
+
+internal data class AssistContext(
+    val screen: InDriveScreen,
+    val phase: TaskPhase,
+    val goal: GuidanceGoal,
+    val mode: AssistanceMode,
+    val controls: Set<GuidanceTarget>,
+    val focused: GuidanceTarget?,
+    val rides: List<AssistRide>,
+    val fare: Fare?,
+    val payment: String?,
+    val autoAccept: Boolean?,
+) {
+    companion object {
+        fun from(screen: SemanticScreen, phase: TaskPhase, goal: GuidanceGoal, mode: AssistanceMode) =
+            AssistContext(screen.screen, phase, goal, mode, screen.controls.keys,
+                screen.controls.values.firstOrNull { it.isFocused }?.target,
+                screen.options.take(12).map {
+                    AssistRide(it.assistId, it.vehicle, it.airConditioning, it.fare, it.targetBounds != null, it.selected)
+                },
+                screen.currentFare, screen.payment?.name, screen.autoAccept)
+    }
+}
+
+internal val RideOption.assistId get() = "r" + key.hashCode().toUInt().toString(16).padStart(8, '0')
+internal val Fare.isRupees get() = currency in setOf("Rs", "PKR")
+
+internal fun comparable(first: Fare, second: Fare) =
+    first.currency == second.currency || first.isRupees && second.isRupees
+
+internal fun cheapestObserved(
+    options: List<RideOption>,
+    preferences: RidePreferences,
+    cheaperThan: RideOption? = null,
+): RideOption? {
+    val reference = cheaperThan?.fare
+    if (cheaperThan != null && reference == null) return null
+    val eligible = options.filter { option ->
+        val fare = option.fare
+        option.targetBounds != null && fare != null && preferences.matches(option) &&
+            (reference == null || comparable(fare, reference) && fare.amount < reference.amount)
+    }
+    val first = eligible.firstOrNull()?.fare ?: return null
+    if (eligible.any { !comparable(first, checkNotNull(it.fare)) }) return null
+    return eligible.minWithOrNull(compareBy<RideOption> { it.fare?.amount }.thenByDescending { it.selected })
+}
+
+internal fun fareDifference(first: Fare, second: Fare): BigDecimal? =
+    if (comparable(first, second)) first.amount.subtract(second.amount).abs() else null
+
+internal fun queryNumbers(query: String) =
+    Regex("""(?<![\p{L}\p{N}_.,])(?:\p{Nd}{1,3}(?:,\p{Nd}{3}){1,2}|\p{Nd}{1,7})(?![\p{L}\p{N}_]|[.,]\p{Nd})""")
+        .findAll(query).mapNotNull { it.value.replace(",", "").toIntOrNull() }.toSet()
+
+private val complexWords = Regex(
+    """\b(why|compare|difference|afford|budget|save|instead|other|without|only|unless|but|already|final|cash|comfortable|comfort|mother|actually|don't|dont|not|lekin|sirf|bina|agar|kyun|mehngi)\b|لیکن|بغیر|صرف|بجٹ|کیوں|فرق""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun localIntent(query: String): VoiceIntent {
+    val candidate = LocalVoiceIntent.parse(query)
+    if (candidate is VoiceIntent.Destination) {
+        return if (complexWords.containsMatchIn(query) || Regex("""\b(and|aur)\b|اور""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(candidate.name)) VoiceIntent.Unknown else candidate
+    }
+    if (candidate is VoiceIntent.Goal || candidate is VoiceIntent.Explain || candidate == VoiceIntent.Fare) {
+        if (queryNumbers(query).isNotEmpty() || complexWords.containsMatchIn(query)) return VoiceIntent.Unknown
+    }
+    return candidate
+}
+
+internal fun destinationIntent(query: String): DestinationIntent? =
+    DestinationIntent.HOSPITAL.takeIf {
+        Regex("""\b(hospital|hospitaal|aspatal)\b|ہسپتال|اسپتال""", RegexOption.IGNORE_CASE).containsMatchIn(query)
+    }
+
+internal fun offlineDecision(query: String, memory: AssistMemory): AssistDecision? {
+    val words = query.lowercase(Locale.ROOT)
+    val budgetTopic = Regex("""\b(pkr|rs|rupees?|rupay|rupaye|budget|afford)\b|روپے|بجٹ""").containsMatchIn(words)
+    val asksChange = Regex("""\b(have|within|under|max|up to|only|limit|sirf|paas|pas|spend)\b|صرف|پاس|تک""")
+        .containsMatchIn(words)
+    val budget = queryNumbers(query).singleOrNull()?.takeIf {
+        it in 1..1_000_000 && (budgetTopic && asksChange ||
+            memory.clarification == Clarification.BUDGET && words.none(Char::isLetter))
+    }
+    val ac = when {
+        Regex("""\b(?:no|without)\s+a/?c\b|\ba/?c\s+(?:is\s+)?(?:not|optional|zaroori nahi)\b|اے سی ضروری نہیں""")
+            .containsMatchIn(words) -> false
+        Regex("""\b(?:need|want|with|require)\s+(?:an?\s+)?a/?c\b|\ba/?c wali\b|اے سی والی""")
+            .containsMatchIn(words) -> true
+        else -> null
+    }
+    val vehicle = when {
+        Regex("""\b(?:no|not|without|don't want|dont want)\s+(?:a\s+)?(?:bike|motorcycle|motorbike)\b|موٹر سائیکل نہیں""")
+            .containsMatchIn(words) -> VehiclePreference.NO_MOTORCYCLE
+        ac == true || Regex("""\b(?:need|want)\s+(?:an?\s+)?car\b|\bgari chahiye\b|گاڑی چاہیے""")
+            .containsMatchIn(words) -> VehiclePreference.CAR
+        else -> null
+    }
+    return if (budget != null || ac != null || vehicle != null) {
+        AssistDecision(AssistIntent.RECOMMEND, budgetPkr = budget, vehicle = vehicle, acRequired = ac)
+    } else null
+}

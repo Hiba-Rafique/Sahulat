@@ -1,0 +1,236 @@
+import asyncio
+import json
+import time
+import unittest
+
+import httpx
+from fastapi.testclient import TestClient
+
+from main import create_app
+from providers import Provider, Router
+from schemas import AssistRequest, Decision, grounded, stated_budget
+
+TOKEN = "test-only-authentication-token"
+HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+GEMINI = Provider("gemini", "mock-gemini", ("flash", "flash-next", "flash-lite"))
+GROQ = Provider("groq", "mock-groq", ("openai/gpt-oss-120b", "openai/gpt-oss-20b"))
+
+
+def question():
+    return {
+        "request_id": "00000000-0000-0000-0000-000000000001",
+        "session_id": "00000000-0000-0000-0000-000000000002",
+        "screen_version": 1,
+        "query": "I have 400 rupees and need an AC car",
+        "language": "en-US",
+        "context": {
+            "screen": "FARE_SELECTION", "phase": "COMPARE_RIDES", "goal": "BOOK", "mode": "TEACH",
+            "focused": None, "controls": ["CURRENT_FARE"], "rides": [], "current_fare": None,
+            "payment": None, "auto_accept": None,
+        },
+        "memory": {
+            "budget_pkr": None, "vehicle": "ANY", "ac_required": False, "recent_rides": [],
+            "recent_control": None, "clarification": "NONE",
+        },
+    }
+
+
+def decision(**updates):
+    return dict(intent="RECOMMEND", goal="BOOK", budget_pkr=400, clear_budget=False, vehicle="CAR",
+                ac_required=True, target=None, rides=[], cheaper_alternative=False, clarification="NONE") | updates
+
+
+def success(request, **updates):
+    payload = json.dumps(decision(**updates))
+    if "generativelanguage" in request.url.host:
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": payload}]}}]})
+    return httpx.Response(200, json={"choices": [{"message": {"content": payload}}]})
+
+
+class RouterTests(unittest.IsolatedAsyncioTestCase):
+    async def route(self, transport, providers=(GEMINI, GROQ), **options):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            router = Router(providers, client, **options)
+            status, returned = await router.assist(AssistRequest.model_validate(question()))
+            return status, returned, await router.availability()
+
+    async def test_all_fallback_layers_and_payload_privacy(self):
+        calls = []
+
+        def transport(req):
+            calls.append(req.url.path)
+            body = json.loads(req.content)
+            if "generativelanguage" in req.url.host:
+                self.assertEqual(req.headers["x-goog-api-key"], GEMINI.key)
+                self.assertIn("responseJsonSchema", body["generationConfig"])
+            else:
+                self.assertTrue(body["response_format"]["json_schema"]["strict"])
+            contents = req.content.decode()
+            self.assertNotIn("session_id", contents)
+            self.assertNotIn("request_id", contents)
+            if len(calls) == 1:
+                return httpx.Response(429, headers={"Retry-After": "90"}, json={"error": "limit"})
+            if len(calls) == 2:
+                return success(req, target="FIND_DRIVERS")
+            if len(calls) in (3, 4):
+                return httpx.Response(503, json={"error": {"message": "model overloaded"}})
+            return success(req)
+
+        status, output, health = await self.route(transport)
+        self.assertEqual(status, "ok")
+        self.assertEqual(output.budget_pkr, 400)
+        self.assertEqual(len(calls), 5)
+        self.assertIn("flash-next", calls[1])
+        self.assertEqual(health["gemini"]["flash"], "cooldown")
+        self.assertEqual(health["groq"]["openai/gpt-oss-20b"], "eligible")
+
+    async def test_auth_and_provider_outage_open_circuit(self):
+        for error in (401, 502):
+            calls = []
+
+            def transport(req):
+                calls.append(req.url.host)
+                return httpx.Response(error) if len(calls) == 1 else success(req)
+            status, _, health = await self.route(transport)
+            self.assertEqual(status, "ok")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(set(health["gemini"].values()), {"cooldown"})
+
+    async def test_project_quota_skips_provider(self):
+        calls = []
+
+        def transport(req):
+            calls.append(req.url.host)
+            if len(calls) == 1:
+                return httpx.Response(429, json={"error": {"message": "project-wide limit"}})
+            return success(req)
+        self.assertEqual((await self.route(transport))[0], "ok")
+        self.assertEqual(len(calls), 2)
+
+    async def test_refusal_has_no_fallback(self):
+        calls = []
+
+        def transport(req):
+            calls.append(req)
+            return httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}})
+
+        self.assertEqual((await self.route(transport))[0], "refused")
+        self.assertEqual(len(calls), 1)
+
+    async def test_invalid_schema_and_unsupported_budget_fall_back(self):
+        calls = []
+
+        def transport(req):
+            calls.append(req)
+            if len(calls) == 1:
+                return success(req, instruction="untrusted")
+            if len(calls) == 2:
+                return success(req, budget_pkr=999)
+            return success(req)
+        self.assertEqual((await self.route(transport))[0], "ok")
+        self.assertEqual(len(calls), 3)
+
+    async def test_roman_urdu_budget_survives_an_omitted_model_field(self):
+        data = question()
+        data["query"] = "Mere paas ۴۰۰ rupay hain aur AC wali gari chahiye"
+        self.assertEqual(stated_budget(data["query"]), 400)
+        self.assertIsNone(stated_budget("Compare 400 rupees and 300 rupees"))
+        self.assertIsNone(stated_budget("I have 400.50 rupees"))
+
+        def transport(req):
+            wire = req.content.decode()
+            self.assertIn("stated_budget_pkr", wire)
+            self.assertNotIn("۴۰۰", wire)
+            return success(req, budget_pkr=None, vehicle=None)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            outcome, result = await Router((GEMINI,), client).assist(AssistRequest.model_validate(data))
+            self.assertEqual(outcome, "ok")
+            self.assertEqual(result.budget_pkr, 400)
+            self.assertEqual(result.vehicle, "CAR")
+
+    async def test_deadline_cancels_attempt(self):
+        stopped = asyncio.Event()
+
+        async def transport(req):
+            try:
+                await asyncio.sleep(5)
+            finally:
+                stopped.set()
+        start = time.monotonic()
+        status, _, _ = await self.route(transport, timeout=1, deadline=0.05)
+        self.assertEqual(status, "offline")
+        self.assertTrue(stopped.is_set())
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    async def test_explicit_cancellation_cancels_provider(self):
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def transport(req):
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            finally:
+                stopped.set()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            task = asyncio.create_task(Router((GEMINI,), client).assist(AssistRequest.model_validate(question())))
+            await started.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(stopped.is_set())
+
+    async def test_cooldown_honored_then_recovers(self):
+        calls = []
+
+        def transport(req):
+            calls.append(req.url.path)
+            return httpx.Response(429) if len(calls) == 1 else success(req)
+        provider = Provider("gemini", "mock-only", ("one",))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            router = Router((provider,), client, cooldown=0.025)
+            data = AssistRequest.model_validate(question())
+            self.assertEqual((await router.assist(data))[0], "offline")
+            self.assertEqual((await router.assist(data))[0], "offline")
+            self.assertEqual(len(calls), 1)
+            await asyncio.sleep(0.04)
+            self.assertEqual((await router.assist(data))[0], "ok")
+            self.assertEqual(len(calls), 2)
+
+
+class EndpointTests(unittest.TestCase):
+    def test_auth_schema_limits_privacy_and_offline(self):
+        router = Router((), None)
+        with TestClient(create_app(router, token=TOKEN)) as client:
+            self.assertEqual(client.get("/health").json(), {"status": "ok"})
+            self.assertEqual(client.get("/health", headers=HEADERS).json()["providers"], {})
+            self.assertEqual(client.post("/assist", json=question()).status_code, 401)
+            invalid = question()
+            invalid["context"]["destination"] = "private test marker"
+            response = client.post("/assist", headers=HEADERS, json=invalid)
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn("private test marker", response.text)
+            denied = question()
+            denied["query"] = "My phone number is 0300 1234567"
+            response = client.post("/assist", headers=HEADERS, json=denied).json()
+            self.assertEqual(response["outcome"], "private")
+            self.assertNotIn("0300", str(response))
+            self.assertEqual(client.post("/assist", headers=HEADERS, content=b" " * 13000).status_code, 413)
+            response = client.post("/assist", headers=HEADERS, json=question()).json()
+            self.assertEqual(response["outcome"], "offline")
+            self.assertEqual(response["screen_version"], 1)
+
+    def test_rate_limit(self):
+        with TestClient(create_app(Router((), None), token=TOKEN, requests_per_minute=1)) as client:
+            self.assertEqual(client.post("/assist", headers=HEADERS, json=question()).status_code, 200)
+            self.assertEqual(client.post("/assist", headers=HEADERS, json=question()).status_code, 429)
+
+    def test_hidden_ride_and_unavailable_control_are_not_grounded(self):
+        payload = question()
+        payload["context"]["rides"] = [
+            {"id": "r12345678", "vehicle": "CAR", "ac": "YES", "fare": None, "visible": False, "selected": False}
+        ]
+        current = AssistRequest.model_validate(payload)
+        self.assertFalse(grounded(Decision(**decision(rides=["r12345678"])), current))
+        self.assertFalse(grounded(Decision(**decision(target="AUTO_ACCEPT")), current))

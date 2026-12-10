@@ -34,7 +34,6 @@ internal class GuidanceSession {
     fun selectMode(mode: AssistanceMode) {
         if (this.mode == mode) return
         this.mode = mode
-        followingSpokenJourney = false
         clearStepState()
     }
 
