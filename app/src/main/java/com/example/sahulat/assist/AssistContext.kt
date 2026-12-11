@@ -16,8 +16,8 @@ import java.math.BigDecimal
 import java.util.Locale
 
 internal enum class AssistIntent {
-    GUIDE, RECOMMEND, COMPARE, SAVINGS, BUDGET, EXPLAIN, FARE, PAYMENT, REVIEW, COMFORT,
-    PRICE_REASON, CHOICE, CLARIFY, UNAVAILABLE, UNRELATED,
+    GUIDE, RECOMMEND, OPTIONS, CONTEXT_HELP, COMPARE, SAVINGS, BUDGET, EXPLAIN, FARE, PAYMENT, REVIEW, COMFORT,
+    PRICE_REASON, WHY_RECOMMEND, CHOICE, CLARIFY, UNAVAILABLE, UNRELATED,
 }
 
 internal enum class VehiclePreference { ANY, CAR, MOTORCYCLE, NO_MOTORCYCLE }
@@ -62,10 +62,13 @@ internal data class AssistMemory(
     val recentControl: GuidanceTarget? = null,
     val clarification: Clarification = Clarification.NONE,
     val destination: DestinationIntent? = null,
+    val lastRecommendation: String? = null,
+    val showOptions: Boolean = false,
 ) {
     fun onScreen(context: AssistContext) = copy(
-        recentRides = recentRides.filter { id -> context.rides.any { it.id == id && it.visible } },
+        recentRides = recentRides.filter { id -> context.rides.any { it.id == id } },
         recentControl = recentControl?.takeIf { it in context.controls },
+        lastRecommendation = lastRecommendation?.takeIf { id -> context.rides.any { it.id == id && it.visible } },
     )
 }
 
@@ -83,8 +86,8 @@ internal data class AssistDecision(
 ) {
     fun grounded(context: AssistContext, query: String): Boolean =
         (target == null || target in context.controls) &&
-            rides.size <= 2 && rides.distinct() == rides &&
-            rides.all { ref -> context.rides.any { it.id == ref && it.visible } } &&
+            rides.size <= 12 && rides.distinct() == rides &&
+            rides.all { ref -> context.rides.any { it.id == ref } } &&
             (budgetPkr == null || budgetPkr in queryNumbers(query) && budgetPkr in 1..1_000_000) &&
             !(clearBudget && budgetPkr != null) &&
             (intent != AssistIntent.EXPLAIN || target != null) &&
@@ -98,6 +101,9 @@ internal data class AssistRide(
     val fare: Fare?,
     val visible: Boolean,
     val selected: Boolean,
+    val category: String? = null,
+    val passengers: Int? = null,
+    val etaMinutes: Int? = null,
 )
 
 internal data class AssistContext(
@@ -117,10 +123,22 @@ internal data class AssistContext(
             AssistContext(screen.screen, phase, goal, mode, screen.controls.keys,
                 screen.controls.values.firstOrNull { it.isFocused }?.target,
                 screen.options.take(12).map {
-                    AssistRide(it.assistId, it.vehicle, it.airConditioning, it.fare, it.targetBounds != null, it.selected)
+                    AssistRide(it.assistId, it.vehicle, it.airConditioning, it.fare, it.targetBounds != null, it.selected,
+                        it.safeCategory, it.passengers, it.etaMinutes)
                 },
                 screen.currentFare, screen.payment?.name, screen.autoAccept)
     }
+}
+
+private val RideOption.safeCategory get() = when (key) {
+    "moto", "motorcycle" -> "MOTO"
+    "mini" -> "MINI"
+    "ride ac", "ride a/c" -> "RIDE_AC"
+    "premium" -> "PREMIUM"
+    "comfort" -> "COMFORT"
+    "economy" -> "ECONOMY"
+    "ride" -> "RIDE"
+    else -> null
 }
 
 internal val RideOption.assistId get() = "r" + key.hashCode().toUInt().toString(16).padStart(8, '0')
@@ -149,12 +167,52 @@ internal fun cheapestObserved(
 internal fun fareDifference(first: Fare, second: Fare): BigDecimal? =
     if (comparable(first, second)) first.amount.subtract(second.amount).abs() else null
 
+internal enum class RidePriceRank { LOWEST, TIED, ONLY, UNVERIFIED }
+
+internal fun ridePriceRank(
+    ride: RideOption,
+    options: List<RideOption>,
+    preferences: RidePreferences,
+): RidePriceRank {
+    val price = ride.fare ?: return RidePriceRank.UNVERIFIED
+    if (ride.targetBounds == null || !preferences.matches(ride)) return RidePriceRank.UNVERIFIED
+    val otherFares = options.filter {
+        it.key != ride.key && it.targetBounds != null && preferences.matches(it)
+    }.mapNotNull { it.fare }
+    return when {
+        otherFares.isEmpty() -> RidePriceRank.ONLY
+        otherFares.any { !comparable(it, price) || it.amount < price.amount } -> RidePriceRank.UNVERIFIED
+        otherFares.any { it.amount.compareTo(price.amount) == 0 } -> RidePriceRank.TIED
+        else -> RidePriceRank.LOWEST
+    }
+}
+
+private val whyThisRide = Regex(
+    """(?:why|why (?:this|that)(?: (?:ride|car|one))?|why did you (?:pick|choose|suggest|recommend)(?: (?:this|that)(?: (?:ride|car|one))?| it)?|yeh? (?:ride|gari|gaari) (?:kyun|kyu)|یہ (?:گاڑی|سواری) کیوں)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun asksWhyThisRide(query: String) =
+    whyThisRide.matches(query.trim().trimEnd('.', '!', '?', '؟', '۔'))
+
+private val spokenHundreds = listOf(
+    listOf("one", "ek", "ایک"), listOf("two", "do", "دو"), listOf("three", "teen", "تین"),
+    listOf("four", "char", "chaar", "چار"), listOf("five", "panch", "paanch", "پانچ"),
+    listOf("six", "chay", "chhe", "chheh", "چھ"), listOf("seven", "saat", "سات"),
+    listOf("eight", "aath", "آٹھ"), listOf("nine", "nau", "نو"),
+).flatMapIndexed { index, words -> words.map { it to (index + 1) * 100 } }.toMap()
+private val hundreds = Regex(
+    "(?<![\\p{L}\\p{N}])(" + spokenHundreds.keys.joinToString("|") +
+        ")\\s+(?:hundred|sau|so|سو)(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE,
+)
+
 internal fun queryNumbers(query: String) =
     Regex("""(?<![\p{L}\p{N}_.,])(?:\p{Nd}{1,3}(?:,\p{Nd}{3}){1,2}|\p{Nd}{1,7})(?![\p{L}\p{N}_]|[.,]\p{Nd})""")
-        .findAll(query).mapNotNull { it.value.replace(",", "").toIntOrNull() }.toSet()
+        .findAll(query).mapNotNull { it.value.replace(",", "").toIntOrNull() }.toSet() +
+        hundreds.findAll(query).mapNotNull { spokenHundreds[it.groupValues[1].lowercase(Locale.ROOT)] }.toSet()
 
 private val complexWords = Regex(
-    """\b(why|compare|difference|afford|budget|save|instead|other|without|only|unless|but|already|final|cash|comfortable|comfort|mother|actually|don't|dont|not|lekin|sirf|bina|agar|kyun|mehngi)\b|لیکن|بغیر|صرف|بجٹ|کیوں|فرق""",
+    """\b(why|compare|difference|afford|budget|options?|save|instead|other|and|aur|without|only|unless|but|already|final|cash|comfortable|comfort|mother|ammi|family|luggage|actually|don't|dont|not|lekin|sirf|bina|agar|kyun|mehngi|cheaper|kitne ki|kitni ki|konsi|kaise)\b|لیکن|اور|بغیر|صرف|بجٹ|کیوں|فرق|کتنے کی|کتنی کی|کون سی""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -164,11 +222,22 @@ internal fun localIntent(query: String): VoiceIntent {
         return if (complexWords.containsMatchIn(query) || Regex("""\b(and|aur)\b|اور""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(candidate.name)) VoiceIntent.Unknown else candidate
     }
-    if (candidate is VoiceIntent.Goal || candidate is VoiceIntent.Explain || candidate == VoiceIntent.Fare) {
+    if (candidate != VoiceIntent.Unknown) {
         if (queryNumbers(query).isNotEmpty() || complexWords.containsMatchIn(query)) return VoiceIntent.Unknown
     }
     return candidate
 }
+
+internal enum class SpokenControl { REPEAT, STOP_SPEAKING, PAUSE, END }
+
+internal fun spokenControl(query: String): SpokenControl? =
+    when (query.lowercase(Locale.ROOT).trim().trimEnd('.', '!', '?', '؟', '۔')) {
+        "repeat", "repeat that", "say that again", "dobara batao", "دوبارہ بتائیں" -> SpokenControl.REPEAT
+        "stop speaking", "bas chup", "بولنا بند کریں" -> SpokenControl.STOP_SPEAKING
+        "pause guidance", "guidance roko", "رہنمائی روکیں" -> SpokenControl.PAUSE
+        "end guidance", "guidance khatam karo", "رہنمائی ختم کریں" -> SpokenControl.END
+        else -> null
+    }
 
 internal fun destinationIntent(query: String): DestinationIntent? =
     DestinationIntent.HOSPITAL.takeIf {
@@ -178,10 +247,13 @@ internal fun destinationIntent(query: String): DestinationIntent? =
 internal fun offlineDecision(query: String, memory: AssistMemory): AssistDecision? {
     val words = query.lowercase(Locale.ROOT)
     val budgetTopic = Regex("""\b(pkr|rs|rupees?|rupay|rupaye|budget|afford)\b|روپے|بجٹ""").containsMatchIn(words)
-    val asksChange = Regex("""\b(have|within|under|max|up to|only|limit|sirf|paas|pas|spend)\b|صرف|پاس|تک""")
+    val asksChange = Regex("""\b(have|within|under|max|up to|only|limit|sirf|paas|pas|spend|budget|afford|se kam)\b|صرف|پاس|تک|بجٹ|سے کم""")
         .containsMatchIn(words)
+    val rideLimit = Regex(
+        """(?:under|within|se kam|mein|میں|سے کم).{0,28}(?:ride|car|gari|sawari|سواری|گاڑی)|(?:ride|car|gari|sawari|سواری|گاڑی).{0,28}(?:under|within|se kam|سے کم)""",
+    ).containsMatchIn(words)
     val budget = queryNumbers(query).singleOrNull()?.takeIf {
-        it in 1..1_000_000 && (budgetTopic && asksChange ||
+        it in 1..1_000_000 && (budgetTopic && asksChange || rideLimit || asksForRideOptions(query) && asksChange ||
             memory.clarification == Clarification.BUDGET && words.none(Char::isLetter))
     }
     val ac = when {
@@ -192,13 +264,38 @@ internal fun offlineDecision(query: String, memory: AssistMemory): AssistDecisio
         else -> null
     }
     val vehicle = when {
-        Regex("""\b(?:no|not|without|don't want|dont want)\s+(?:a\s+)?(?:bike|motorcycle|motorbike)\b|موٹر سائیکل نہیں""")
+        Regex("""\b(?:no|not|without|don't want|dont want)\s+(?:a\s+)?(?:bike|motorcycle|motorbike)\b|\b(?:bike|motorcycle) nahi\b|موٹر سائیکل نہیں""")
             .containsMatchIn(words) -> VehiclePreference.NO_MOTORCYCLE
         ac == true || Regex("""\b(?:need|want)\s+(?:an?\s+)?car\b|\bgari chahiye\b|گاڑی چاہیے""")
             .containsMatchIn(words) -> VehiclePreference.CAR
         else -> null
     }
-    return if (budget != null || ac != null || vehicle != null) {
-        AssistDecision(AssistIntent.RECOMMEND, budgetPkr = budget, vehicle = vehicle, acRequired = ac)
+    return if (budget != null || ac != null || vehicle != null || asksForRideOptions(query)) {
+        val intent = if (asksForRideOptions(query) || memory.showOptions && budget == null) AssistIntent.OPTIONS
+            else AssistIntent.RECOMMEND
+        AssistDecision(intent, budgetPkr = budget, vehicle = vehicle, acRequired = ac)
     } else null
+}
+
+internal fun asksForRideOptions(query: String) =
+    Regex("""\b(?:options?|which rides|what rides|show (?:me )?rides|sawariy+a+n?)\b|سواریاں|کون سی سواریاں""",
+        RegexOption.IGNORE_CASE).containsMatchIn(query)
+
+internal fun referencedFare(query: String, screen: SemanticScreen): RideOption? {
+    val priceQuestion = Regex(
+        """\b(?:how much|kitne ki|kitni ki|kitna kiraya|what(?:'s| is) the price)\b|کتنے کی|کتنی کی|کرایہ کتنا""",
+        RegexOption.IGNORE_CASE,
+    )
+    val comparison = Regex("""\b(?:save|difference|compare|cheaper|sasti)\b|کتنی بچت|فرق|سستی""",
+        RegexOption.IGNORE_CASE)
+    if (!priceQuestion.containsMatchIn(query) || comparison.containsMatchIn(query)) return null
+    val words = query.lowercase(Locale.ROOT)
+    val named = screen.options.filter { option ->
+        val category = option.safeCategory
+        category != null && Regex("\\b" + Regex.escape(option.key) + "\\b").containsMatchIn(words)
+    }
+    val options = if (named.isEmpty() && Regex("""\bac wali\b|اے سی والی""").containsMatchIn(words)) {
+        screen.options.filter { it.vehicle == Vehicle.CAR && it.airConditioning == AirConditioning.YES }
+    } else named
+    return options.singleOrNull()
 }

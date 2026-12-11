@@ -17,6 +17,8 @@ internal data class RideOption(
     val fare: Fare?,
     val selected: Boolean,
     val targetBounds: ScreenBounds?,
+    val passengers: Int? = null,
+    val etaMinutes: Int? = null,
 ) {
     fun target() = targetBounds?.let { ResolvedTarget(GuidanceTarget.RIDE_CARD, it, false, rideKey = key) }
 }
@@ -54,6 +56,8 @@ internal object InDriveSemantics {
     private val yesAc = Regex("\\b(?:with a\\s*/?\\s*c|air[- ]conditioned|with air conditioning|a/c)\\b")
     private val acCategory = Regex("^ride a\\s*/?\\s*c$")
     private val carDescription = Regex("\\b(cars?|sedans?)\\b")
+    private val seats = Regex("\\b(?:up to )?([0-9]{1,2}) (?:seats?|passengers?)\\b")
+    private val eta = Regex("^(?:eta: |arrives in |pickup in )([0-9]{1,3}) (?:min|minutes?)\\.?$")
     private val cashLabel = Regex("\\bcash\\b", RegexOption.IGNORE_CASE)
     private val cardLabel = Regex("\\bcard\\b", RegexOption.IGNORE_CASE)
     private val digitalLabel = Regex("\\b(online|wallet|digital)\\b", RegexOption.IGNORE_CASE)
@@ -90,7 +94,14 @@ internal object InDriveSemantics {
             bounds?.let { target to control.copy(bounds = it) }
         }.toMap()
         val fareNode = liveControls[GuidanceTarget.CURRENT_FARE]?.sourceIndex?.let(nodes::getOrNull)
-        val currentFare = fareNode?.let { uniqueFare(values(it), FareKind.CURRENT) }
+        val explicitCurrencies = (fareNode?.let(::values).orEmpty() +
+            cardContents.values.flatten().filter { alternatePrice.matches(ids[it]) }.flatMap { values(nodes[it]) })
+            .mapNotNull { FareParser.parse(it, FareKind.DISPLAYED)?.currency?.let { code ->
+                if (code == "Rs") "PKR" else code
+            } }.distinct()
+        // Bare values are interpreted only inside known fare nodes in this PKR pilot.
+        val bareCurrency = if (explicitCurrencies.isEmpty()) "PKR" else explicitCurrencies.singleOrNull()
+        val currentFare = fareNode?.let { uniqueFare(values(it), FareKind.CURRENT, bareCurrency) }
         val options = cardGroup.mapNotNull { index ->
             val node = nodes[index]
             if (!visible(node) || !node.isEnabled) return@mapNotNull null
@@ -121,7 +132,7 @@ internal object InDriveSemantics {
             val selected = ids[index] in selectedCards || node.isSelected || titles.any { nodes[it].isSelected }
             val listedFare = uniqueFare(
                 contents.filter { alternatePrice.matches(ids[it]) }.flatMap { values(nodes[it]) },
-                FareKind.DISPLAYED,
+                FareKind.DISPLAYED, bareCurrency,
             )
             val selectionGroup = nearest(index, nodes) { ids[it] == "sbs_selected_tariff_card_extended" }
             val amountIndex = controls[GuidanceTarget.CURRENT_FARE]?.sourceIndex
@@ -129,7 +140,11 @@ internal object InDriveSemantics {
                 nearest(amountIndex, nodes) { it == index || it == selectionGroup } != null
             RideOption(key, category, vehicle, ac,
                 if (selected && sameSelection) currentFare ?: listedFare else listedFare,
-                selected, bounds)
+                selected, bounds,
+                descriptions.mapNotNull { seats.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+                    .distinct().singleOrNull()?.takeIf { it in 1..12 },
+                descriptions.mapNotNull { eta.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+                    .distinct().singleOrNull()?.takeIf { it in 0..180 })
         }
 
         fun location(control: GuidanceTarget, prefix: Regex, summaryIds: Set<String>): String? {
@@ -186,9 +201,9 @@ internal object InDriveSemantics {
         return null
     }
 
-    private fun uniqueFare(values: List<String>, kind: FareKind): Fare? {
-        val fares = values.mapNotNull { FareParser.parse(it, kind) }.distinct()
-        val amounts = fares.map { it.currency to it.amount }.distinct()
+    private fun uniqueFare(values: List<String>, kind: FareKind, bareCurrency: String?): Fare? {
+        val fares = values.mapNotNull { FareParser.parse(it, kind, bareCurrency) }.distinct()
+        val amounts = fares.map { (if (it.currency == "Rs") "PKR" else it.currency) to it.amount }.distinct()
         return if (amounts.size == 1) fares.firstOrNull { it.kind == FareKind.ESTIMATED } ?: fares.first() else null
     }
 }

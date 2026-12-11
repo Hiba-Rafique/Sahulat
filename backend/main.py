@@ -25,7 +25,7 @@ def timing(name, default, minimum, maximum):
     return value
 
 
-def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4):
+def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4, guest_help=None):
     @asynccontextmanager
     async def lifespan(app):
         load_dotenv(Path(__file__).with_name(".env"))
@@ -41,6 +41,10 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
             )
             app.state.token = access_token
             app.state.recent = deque()
+            app.state.guest_help = guest_help if guest_help is not None else (
+                os.getenv("SAHULAT_PUBLIC_HELP", "").lower() == "true"
+            )
+            app.state.guest_recent = deque()
             app.state.active = asyncio.Semaphore(concurrency)
             yield
 
@@ -52,13 +56,35 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
 
     @app.get("/health")
     async def health(request: Request):
-        details = await app.state.router.availability() if authorized(request) else None
-        return {"status": "ok"} if details is None else {"status": "ok", "providers": details}
+        if not authorized(request):
+            return {"status": "ok"}
+        return {"status": "ok", "providers": await app.state.router.availability(),
+                "cooldowns": await app.state.router.cooldown_details()}
 
     @app.post("/assist")
     async def assist(request: Request):
         if not authorized(request):
             raise HTTPException(401, "Unauthorized")
+        return await answer(request)
+
+    @app.post("/guest/assist")
+    async def guest_assist(request: Request):
+        if not app.state.guest_help:
+            raise HTTPException(404, "Guest help is disabled")
+        return await answer(request, guest=True)
+
+    def claim_guest_slot(source):
+        now = time.monotonic()
+        recent = app.state.guest_recent
+        while recent and recent[0][0] <= now - 86_400:
+            recent.popleft()
+        if len(recent) >= 40 or sum(
+            entry == source and timestamp > now - 600 for timestamp, entry in recent
+        ) >= 4:
+            raise HTTPException(429, "Guest help limit", headers={"Retry-After": "600"})
+        recent.append((now, source))
+
+    async def answer(request, *, guest=False):
         recent = app.state.recent
         now = time.monotonic()
         while recent and recent[0] <= now - 60:
@@ -88,6 +114,9 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
             if PRIVATE_QUERY.search(question.query):
                 outcome, decision = "private", None
             else:
+                if guest:
+                    claim_guest_slot(request.client.host if request.client else "")
+
                 async def disconnected():
                     while (await request.receive())["type"] != "http.disconnect":
                         continue

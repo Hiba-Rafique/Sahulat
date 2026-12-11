@@ -29,7 +29,7 @@ internal fun answer(
     review: (Context) -> String,
 ): AssistAnswer {
     val visible = screen.options.filter { it.targetBounds != null }
-    val mentioned = decision.rides.mapNotNull { id -> visible.singleOrNull { it.assistId == id } }
+    val mentioned = decision.rides.mapNotNull { id -> screen.options.singleOrNull { it.assistId == id } }
     val recent = memory.recentRides.mapNotNull { id -> visible.singleOrNull { it.assistId == id } }
     val selected = visible.singleOrNull { it.selected }
     val reference = mentioned.firstOrNull() ?: recent.firstOrNull() ?: selected
@@ -69,6 +69,16 @@ internal fun answer(
 
     return when (decision.intent) {
         AssistIntent.GUIDE -> AssistAnswer(next)
+        AssistIntent.OPTIONS -> if (inFare) budgetOptionsAnswer(screen, preferences) else AssistAnswer(next)
+        AssistIntent.CONTEXT_HELP -> {
+            val control = decision.target ?: memory.recentControl ?: screen.controls.values
+                .firstOrNull { it.isFocused }?.target
+            when {
+                control != null && control in screen.controls -> message(GuidanceExplanations.explain(control), control)
+                inFare && (preferences.active || screen.options.size > 1) -> budgetOptionsAnswer(screen, preferences)
+                else -> AssistAnswer(next)
+            }
+        }
         AssistIntent.REVIEW -> AssistAnswer(if (inFare) review else next)
         AssistIntent.EXPLAIN -> {
             val control = decision.target ?: return message(R.string.ai_unavailable, null)
@@ -85,20 +95,36 @@ internal fun answer(
                     else R.string.ai_cheaper_ac_unknown,
                 )
             }, ride = alternative, references = listOfNotNull(alternative.assistId, reference?.assistId))
-            cheapest == null -> message(if (decision.cheaperAlternative) R.string.ai_no_cheaper else R.string.ai_no_match)
+            cheapest == null && decision.cheaperAlternative -> message(R.string.ai_no_cheaper)
+            cheapest == null -> {
+                val gap = rideGap(visible, preferences)
+                AssistAnswer({ describeRideGap(it, gap, preferences.budgetPkr) },
+                    references = listOfNotNull(gap.ride?.assistId))
+            }
             else -> AssistAnswer({ context ->
-                buildList {
-                    add(quote(context, cheapest))
-                    if (preferences.active) add(context.getString(R.string.ai_fits_preference))
-                    if (mode == AssistanceMode.TEACH) add(context.getString(R.string.ai_visible_only))
-                }.joinToString(" ")
+                describeRideRecommendation(context, cheapest, preferences, visible)
             }, ride = cheapest, references = listOfNotNull(cheapest.assistId, reference?.assistId).distinct())
+        }
+        AssistIntent.WHY_RECOMMEND -> {
+            if (!inFare) return message(R.string.ai_reason_at_fares)
+            val earlier = visible.singleOrNull { it.assistId == memory.lastRecommendation }
+            val choice = cheapest ?: earlier?.takeIf { it.fare != null && preferences.matches(it) }
+            if (choice == null) {
+                val gap = rideGap(visible, preferences)
+                AssistAnswer({ describeRideGap(it, gap, preferences.budgetPkr) })
+            } else {
+                AssistAnswer({ localized ->
+                    val answer = describeRideRecommendation(localized, choice, preferences, visible)
+                    if (earlier != null && earlier != choice) localized.getString(R.string.ai_ride_changed) + " " + answer
+                    else answer
+                }, ride = choice, references = listOf(choice.assistId))
+            }
         }
         AssistIntent.COMPARE, AssistIntent.SAVINGS -> compare()
         AssistIntent.BUDGET -> {
             val budget = preferences.budgetPkr ?: return message(R.string.ai_clarify_budget)
             val option = mentioned.firstOrNull() ?: selected ?: reference
-            val fare = option?.fare ?: screen.currentFare ?: return message(R.string.ai_no_match)
+            val fare = option?.fare ?: screen.currentFare ?: return message(R.string.ai_prices_missing)
             if (!fare.isRupees) return message(R.string.ai_unavailable)
             val target = if (option == null) GuidanceTarget.CURRENT_FARE else null
             val label = if (fare.amount > budget.toBigDecimal()) R.string.ai_over_budget else R.string.ai_within_budget
@@ -107,8 +133,11 @@ internal fun answer(
             }, target, option, listOfNotNull(option?.assistId))
         }
         AssistIntent.FARE -> {
-            val fare = mentioned.firstOrNull()?.fare ?: screen.currentFare ?: selected?.fare
+            val namedRide = mentioned.firstOrNull()
+            val fare = if (namedRide != null) namedRide.fare else screen.currentFare ?: selected?.fare
             if (fare == null) message(R.string.ai_unavailable)
+            else if (namedRide != null) AssistAnswer({ quote(it, namedRide) }, ride = namedRide,
+                references = listOf(namedRide.assistId))
             else AssistAnswer({ it.getString(
                 if (fare.kind == FareKind.ESTIMATED) R.string.ai_estimate else R.string.voice_current_fare,
                 GuidanceExplanations.formatFare(it, fare),
@@ -121,22 +150,154 @@ internal fun answer(
             null -> R.string.ai_payment_unknown
         }, GuidanceTarget.PAYMENT)
         AssistIntent.COMFORT -> {
-            val option = mentioned.firstOrNull() ?: visible.firstOrNull {
-                it.vehicle == Vehicle.CAR && it.airConditioning == AirConditioning.YES
-            }
+            val cars = preferences.copy(vehicle = VehiclePreference.CAR)
+            val basic = cheapestObserved(visible, cars)
+            val cooled = cheapestObserved(visible, cars.copy(acRequired = true))
+            val option = mentioned.firstOrNull() ?: cooled ?: basic
             AssistAnswer({ context ->
                 if (option == null) context.getString(R.string.ai_comfort)
                 else if (option.vehicle == Vehicle.CAR &&
                     option.airConditioning == AirConditioning.YES) {
-                    context.getString(R.string.ai_comfort_ac, option.category)
-                } else context.getString(R.string.ai_comfort)
-            }, ride = option, references = listOfNotNull(option?.assistId))
+                    buildList {
+                        add(quote(context, option))
+                        add(context.getString(R.string.ai_comfort_ac, option.category))
+                        if (basic != null && basic != option) add(quote(context, basic))
+                    }.joinToString(" ")
+                } else quote(context, option) + " " + context.getString(R.string.ai_comfort)
+            }, ride = option, references = listOfNotNull(option?.assistId, basic?.assistId).distinct())
         }
         AssistIntent.PRICE_REASON -> message(R.string.ai_price_reason, GuidanceTarget.CURRENT_FARE)
         AssistIntent.CHOICE -> message(R.string.ai_choice)
         AssistIntent.CLARIFY -> message(clarificationText(decision.clarification))
         AssistIntent.UNAVAILABLE -> message(R.string.ai_unavailable)
         AssistIntent.UNRELATED -> message(R.string.ai_unrelated)
+    }
+}
+
+internal fun matchingRideOptions(screen: SemanticScreen, preferences: RidePreferences): List<RideOption> =
+    screen.options.filter { it.fare != null && preferences.matches(it) }
+        .sortedWith(compareBy<RideOption> { it.fare?.currency?.let { code -> if (code == "Rs") "PKR" else code } }
+            .thenBy { it.fare?.amount })
+
+internal fun budgetOptionsAnswer(screen: SemanticScreen, preferences: RidePreferences): AssistAnswer {
+    val options = matchingRideOptions(screen, preferences)
+    val budget = preferences.budgetPkr
+    if (options.isEmpty()) {
+        val gap = rideGap(screen.options, preferences)
+        return AssistAnswer({ describeRideGap(it, gap, budget) })
+    }
+    val comparable = options.all { comparable(requireNotNull(it.fare), requireNotNull(options.first().fare)) }
+    val first = options.firstOrNull().takeIf { comparable || options.size == 1 }
+    return AssistAnswer({ context ->
+        buildList {
+            add(if (budget == null) context.getString(R.string.ai_found_options, options.size)
+                else context.getString(R.string.ai_found_budget_options, options.size, budget))
+            options.take(4).forEach { ride ->
+                val fare = requireNotNull(ride.fare)
+                val price = if (fare.isRupees) context.getString(R.string.ai_rupees, fare.amount.toPlainString())
+                    else context.getString(R.string.fare_amount, fare.currency, fare.amount.toPlainString())
+                add(context.getString(if (fare.kind == FareKind.ESTIMATED) R.string.ai_ride_cost_estimate
+                    else R.string.ai_ride_cost, ride.category, price))
+            }
+            if (options.size > 4) add(context.getString(R.string.ai_more_prices))
+            val ac = options.firstOrNull { it.vehicle == Vehicle.CAR && it.airConditioning == AirConditioning.YES }
+            if (ac != null && ac != first && !preferences.acRequired) add(context.getString(R.string.ai_ac_option, ac.category))
+            if (first != null && first.targetBounds == null) add(context.getString(R.string.ai_find_ride, first.category))
+        }.joinToString(" ")
+    }, ride = first, references = options.map { it.assistId })
+}
+
+internal fun describeRideRecommendation(
+    context: Context,
+    ride: RideOption,
+    preferences: RidePreferences,
+    options: List<RideOption>,
+): String {
+    val fare = ride.fare ?: return context.getString(R.string.ai_prices_missing)
+    val amount = fare.amount.toPlainString()
+    val price = if (fare.isRupees) context.getString(R.string.ai_rupees, amount)
+    else context.getString(R.string.fare_amount, fare.currency, amount)
+    val cost = context.getString(
+        if (fare.kind == FareKind.ESTIMATED) R.string.ai_ride_cost_estimate else R.string.ai_ride_cost,
+        ride.category, price,
+    )
+    val rank = ridePriceRank(ride, options, preferences)
+    val lowest = rank == RidePriceRank.LOWEST
+    return buildList {
+        add(cost)
+        val ac = preferences.acRequired && ride.airConditioning == AirConditioning.YES
+        if (ac && lowest) {
+            add(context.getString(R.string.ai_ride_lowest_ac))
+        } else if (ac) {
+            add(context.getString(R.string.ai_ride_has_ac))
+        } else if (lowest && preferences.vehicle == VehiclePreference.ANY) {
+            add(context.getString(R.string.ai_ride_lowest))
+        } else if (lowest) {
+            add(context.getString(if (ride.vehicle == Vehicle.MOTORCYCLE) R.string.ai_ride_lowest_motorcycle
+                else R.string.ai_ride_lowest_car))
+        } else if (!preferences.active && rank == RidePriceRank.TIED) {
+            add(context.getString(R.string.ai_ride_price_tied))
+        } else if (!preferences.active && rank == RidePriceRank.ONLY) {
+            add(context.getString(R.string.ai_ride_only_price))
+        }
+        val budget = preferences.budgetPkr
+        if (budget != null && fare.isRupees) {
+            val comparison = fare.amount.compareTo(budget.toBigDecimal())
+            if (comparison <= 0) add(context.getString(
+                if (comparison < 0) R.string.ai_ride_under_budget else R.string.ai_ride_at_budget, budget,
+            ))
+        }
+    }.joinToString(" ")
+}
+
+internal enum class RideGapReason { PRICES_MISSING, OVER_BUDGET, AC_UNKNOWN, NO_AC, NO_VEHICLE }
+
+internal data class RideGap(val reason: RideGapReason, val ride: RideOption? = null)
+
+internal fun rideGap(options: List<RideOption>, preferences: RidePreferences): RideGap {
+    val visible = options.filter { it.targetBounds != null }
+    val budget = preferences.budgetPkr
+    val wanted = preferences.copy(budgetPkr = null)
+    val matching = visible.filter(wanted::matches)
+    if (visible.isEmpty() || visible.none { it.fare != null }) return RideGap(RideGapReason.PRICES_MISSING)
+    if (matching.isNotEmpty() && budget != null) {
+        val known = matching.filter { it.fare?.isRupees == true }
+        val cheapest = cheapestObserved(known, wanted)
+        if (cheapest?.fare?.amount?.let { it > budget.toBigDecimal() } == true) {
+            return RideGap(RideGapReason.OVER_BUDGET, cheapest)
+        }
+        return RideGap(RideGapReason.PRICES_MISSING)
+    }
+    if (preferences.acRequired) {
+        val vehicleOnly = wanted.copy(acRequired = false)
+        val rides = visible.filter(vehicleOnly::matches)
+        val unknown = rides.any { it.airConditioning == AirConditioning.UNKNOWN }
+        val alternative = cheapestObserved(visible, preferences.copy(acRequired = false))
+        if (rides.isNotEmpty()) {
+            return RideGap(if (unknown) RideGapReason.AC_UNKNOWN else RideGapReason.NO_AC, alternative)
+        }
+    }
+    if (matching.isEmpty()) return RideGap(RideGapReason.NO_VEHICLE)
+    return RideGap(RideGapReason.PRICES_MISSING)
+}
+
+internal fun describeRideGap(context: Context, gap: RideGap, budget: Int?): String {
+    val ride = gap.ride
+    val fare = ride?.fare
+    val price = fare?.let { GuidanceExplanations.formatFare(context, it) }
+    return when (gap.reason) {
+        RideGapReason.PRICES_MISSING -> context.getString(R.string.ai_prices_missing)
+        RideGapReason.OVER_BUDGET -> context.getString(R.string.ai_matching_over_budget, ride?.category, price, budget)
+        RideGapReason.NO_VEHICLE -> context.getString(R.string.ai_no_vehicle)
+        RideGapReason.NO_AC, RideGapReason.AC_UNKNOWN -> {
+            val reason = context.getString(if (gap.reason == RideGapReason.NO_AC) R.string.ai_no_ac
+                else R.string.ai_ac_unknown)
+            val next = if (ride != null && price != null) {
+                context.getString(if (ride.airConditioning == AirConditioning.NO) R.string.ai_alternative_no_ac
+                    else R.string.ai_alternative_ac_unknown, ride.category, price)
+            } else context.getString(R.string.ai_scroll_rides)
+            "$reason $next"
+        }
     }
 }
 

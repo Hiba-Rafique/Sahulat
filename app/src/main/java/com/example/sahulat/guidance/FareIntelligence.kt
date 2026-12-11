@@ -16,16 +16,23 @@ internal object FareParser {
     private val amountFormat = Regex("(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]{1,2})?")
     private val decimalComma = Regex("[0-9]+,[0-9]{1,2}")
 
-    fun parse(value: String, kind: FareKind): Fare? {
-        val match = format.matchEntire(value.trim().replace('\u00A0', ' ')) ?: return null
+    fun parse(value: String, kind: FareKind, bareCurrency: String? = null): Fare? {
+        val normalized = value.trim().map { char ->
+            when (val digit = Character.digit(char, 10)) {
+                -1 -> when (char) { '\u00A0' -> ' '; '٫' -> '.'; '٬' -> ','; else -> char }
+                else -> '0' + digit
+            }
+        }.joinToString("")
+        val match = format.matchEntire(normalized) ?: return null
         val (label, estimate, prefix, number, suffix) = match.destructured
-        if (prefix.isEmpty() == suffix.isEmpty()) return null
+        if (prefix.isNotEmpty() && suffix.isNotEmpty()) return null
+        val currency = prefix.ifEmpty { suffix }.ifEmpty { bareCurrency ?: return null }
+            .uppercase(Locale.ROOT).trimEnd('.')
         val amount = when {
             amountFormat.matches(number) -> number.replace(",", "")
             decimalComma.matches(number) -> number.replace(',', '.')
             else -> return null
         }.toBigDecimalOrNull()?.stripTrailingZeros() ?: return null
-        val currency = (prefix.ifEmpty { suffix }).uppercase(Locale.ROOT).trimEnd('.')
         val fareKind = when {
             estimate.isNotEmpty() || label.startsWith("estimated", true) ||
                 label.startsWith("recommended", true) -> FareKind.ESTIMATED

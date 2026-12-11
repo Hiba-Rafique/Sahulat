@@ -1,17 +1,20 @@
 package com.example.sahulat.overlay
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
 import android.os.SystemClock
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -23,14 +26,24 @@ import com.example.sahulat.assist.AssistDecision
 import com.example.sahulat.assist.AssistIntent
 import com.example.sahulat.assist.AssistMemory
 import com.example.sahulat.assist.AssistSettings
+import com.example.sahulat.assist.Clarification
+import com.example.sahulat.assist.SpokenControl
 import com.example.sahulat.assist.DestinationIntent
 import com.example.sahulat.assist.answer
+import com.example.sahulat.assist.asksWhyThisRide
+import com.example.sahulat.assist.asksForRideOptions
+import com.example.sahulat.assist.budgetOptionsAnswer
 import com.example.sahulat.assist.assistId
 import com.example.sahulat.assist.cheapestObserved
 import com.example.sahulat.assist.destinationIntent
+import com.example.sahulat.assist.describeRideGap
+import com.example.sahulat.assist.describeRideRecommendation
 import com.example.sahulat.assist.localIntent
 import com.example.sahulat.assist.mayShareQuery
 import com.example.sahulat.assist.offlineDecision
+import com.example.sahulat.assist.rideGap
+import com.example.sahulat.assist.referencedFare
+import com.example.sahulat.assist.spokenControl
 import com.example.sahulat.assist.VehiclePreference
 import com.example.sahulat.accessibility.ScreenBounds
 import com.example.sahulat.accessibility.ScreenSnapshot
@@ -53,6 +66,7 @@ import com.example.sahulat.guidance.TaskPhase
 import com.example.sahulat.guidance.TaskPlan
 import com.example.sahulat.ui.AssistantIcon
 import com.example.sahulat.voice.SpeechAvailability
+import com.example.sahulat.voice.InlineRecognition
 import com.example.sahulat.voice.VoiceActivity
 import com.example.sahulat.voice.VoiceIntent
 import com.example.sahulat.voice.VoiceLanguage
@@ -111,6 +125,9 @@ internal class AssistantOverlayController(
     private var requestedDestination: String? = null
     private var waitingForSpokenFare = false
     private val onlineSettings = AssistSettings(service)
+    private val inlineVoice = InlineRecognition(service)
+    private var transcript: String? = null
+    private var replyBeforeMic: Pair<Int, (Context) -> String>? = null
     private val assistClient = AssistClient()
     private val assistScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var assistJob: Job? = null
@@ -178,6 +195,21 @@ internal class AssistantOverlayController(
             showAssistMessage(R.string.ai_unavailable)
             return
         }
+        val control = question?.let { spokenControl(it.text) }
+        if (control != null) {
+            debugLog("help route=local speech_control=$control")
+            when (control) {
+                SpokenControl.REPEAT -> {
+                    val previous = replyBeforeMic?.takeIf { it.first == screenVersion }?.second
+                    speech.replay(previous ?: { currentFareMessage(it) ?: instructionFor(it) })
+                }
+                SpokenControl.STOP_SPEAKING -> speech.stop()
+                SpokenControl.PAUSE -> if (session.status == GuidanceStatus.ACTIVE) onSessionAction()
+                SpokenControl.END -> endGuidance()
+            }
+            updatePanel()
+            return
+        }
         val voiceIntent = question?.let { localIntent(it.text) }
         val reviewRequested = voiceIntent == VoiceIntent.Review && !beforeFare()
         if (voiceIntent == VoiceIntent.Unknown) {
@@ -185,13 +217,14 @@ internal class AssistantOverlayController(
             return
         }
         if (voiceIntent != null) {
+            debugLog("help route=local intent=${voiceIntent.javaClass.simpleName} options=${context.options.size}")
             clearOnlineReply()
             handleVoice(voiceIntent)
             updateAssistContext()
         }
         val cue = session.cueFor(plan)
         val explicitTarget = onlineRide?.let(::findAssistRide) ?: voiceFocus?.let(::findVoiceTarget)
-        val target = explicitTarget ?: cue?.target
+        val target = explicitTarget ?: cue?.target.takeIf { !onlineReply || beforeFare() }
         val highlighted = activeTarget
         val newStep = (voiceIntent != null && explicitTarget != null) ||
             (explicitTarget == null && cue?.isNewStep == true)
@@ -210,7 +243,8 @@ internal class AssistantOverlayController(
             voiceReply?.let { speech.say(stepKey, resume = voiceIntent is VoiceIntent.Goal, render = it) }
             if (panel == null) togglePanel()
             if (reviewRequested) panel?.showVoiceReview()
-        } else if (session.status == GuidanceStatus.ACTIVE && voiceFocus == null && !onlineReply && assistJob == null) {
+        } else if (session.status == GuidanceStatus.ACTIVE && voiceFocus == null && !onlineReply &&
+            assistJob == null && !inlineVoice.active) {
             val fare = context.currentFare
             if (waitingForSpokenFare && fare != null) {
                 val quote: (Context) -> String = {
@@ -265,7 +299,11 @@ internal class AssistantOverlayController(
     }
 
     fun hide(screenUnavailable: Boolean = false) {
-        if (!screenUnavailable) session.suspend()
+        if (!screenUnavailable) {
+            inlineVoice.cancel()
+            transcript = null
+            session.suspend()
+        }
         stability.reset()
         clearScreen()
         removeWindow(bubble, "button")
@@ -387,23 +425,11 @@ internal class AssistantOverlayController(
                 clearHighlight(animate = true)
                 updatePanel()
             },
-            onEnd = {
-                cancelAssist()
-                clearOnlineReply()
-                assistMemory = AssistMemory()
-                assistSessionId = UUID.randomUUID().toString()
-                session.end()
-                requestedDestination = null
-                waitingForSpokenFare = false
-                voiceReply = null
-                voiceFocus = null
-                speech.clear()
-                clearHighlight(animate = true)
-                updatePanel()
-            },
+            onEnd = ::endGuidance,
             onClose = ::closePanel,
             onSpeak = ::openVoiceInput,
             onType = { openVoiceInput(text = true) },
+            onEditTranscript = { openVoiceInput(text = true, draft = transcript) },
             onOnlineSettings = {
                 cancelAssist()
                 service.startActivity(Intent(service, VoiceActivity::class.java)
@@ -411,10 +437,11 @@ internal class AssistantOverlayController(
                     .putExtra(VoiceActivity.OPEN_ONLINE_SETTINGS, true))
             },
             onCancelOnline = {
+                inlineVoice.cancel()
                 cancelAssist(R.string.ai_cancelled)
                 updatePanel()
             },
-            onReplay = { speech.replay { fallback -> instructionFor(fallback) }; updatePanel() },
+            onReplay = { speech.replay { currentFareMessage(it) ?: instructionFor(it) }; updatePanel() },
             onPauseSpeech = { speech.pauseOrReplay { fallback -> instructionFor(fallback) }; updatePanel() },
             onMute = { voicePreferences.enabled = !voicePreferences.enabled; updatePanel() },
             onReadReview = { speech.say(render = ::spokenReview) },
@@ -458,10 +485,16 @@ internal class AssistantOverlayController(
             language == VoiceLanguage.URDU && availability == SpeechAvailability.ENGLISH_ONLY)
         view.update(
             message, session.status, session.goal, session.mode, session.isContinuous, activeTarget != null, context, plan,
-            onlineStatus?.let(uiContext::getString) ?: voiceReply?.invoke(uiContext), voicePreferences.enabled, speech.paused,
+            onlineStatus?.let(uiContext::getString) ?: voiceReply?.invoke(uiContext) ?: currentFareMessage(uiContext),
+            voicePreferences.enabled, speech.paused,
             if (showNote) availability.label(language) else null,
-            assistJob != null, onlineReply || assistMemory != AssistMemory(),
-            answerRides,
+            assistJob != null || inlineVoice.active, onlineReply || assistMemory != AssistMemory(),
+            answerRides.ifEmpty {
+                if (assistMemory.showOptions && !beforeFare()) {
+                    budgetOptionsAnswer(context, assistMemory.preferences.withGoal(session.goal)).references
+                } else emptyList()
+            },
+            transcript,
         )
     }
 
@@ -469,28 +502,68 @@ internal class AssistantOverlayController(
         layoutDirection = if (language == VoiceLanguage.URDU) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
     }
 
-    private fun openVoiceInput(text: Boolean = false) {
+    private fun openVoiceInput(text: Boolean = false, draft: String? = null) {
         speech.stop()
+        replyBeforeMic = voiceReply?.let { screenVersion to it }
+        inlineVoice.cancel()
         cancelAssist()
         clearOnlineReply()
+        transcript = null
         val request = ++voiceGeneration
         pendingVoice = null
+        if (!text && service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startInlineVoice(request)
+            return
+        }
+        openVoiceActivity(request, text, draft)
+    }
+
+    private fun startInlineVoice(request: Int) {
+        inlineVoice.start(language, stage = { listening ->
+            onlineStatus = if (listening) R.string.voice_listening else R.string.ai_understanding
+            if (listening) debugLog("inline voice ready ${language.tag} screen=${context.screen}")
+            updatePanel()
+        }, result = { heard ->
+            debugLog("inline voice result ${language.tag} screen=${context.screen}")
+            transcript = heard.takeIf(::mayShareQuery)
+            onlineStatus = null
+            submitQuestion(request, heard, onlineSettings.connection() != null && mayShareQuery(heard))
+        }, failed = { error, ready ->
+            debugLog("inline voice error=$error ready=$ready")
+            onlineStatus = null
+            if (request == voiceGeneration && (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                    !ready && error in setOf(SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT))) {
+                openVoiceActivity(request, false)
+            } else if (request == voiceGeneration) {
+                onlineStatus = R.string.voice_failed
+                updatePanel()
+            }
+        })
+    }
+
+    private fun submitQuestion(request: Int, question: String, allowOnline: Boolean) {
+        if (request != voiceGeneration) return
+        pendingVoice = Question(SystemClock.uptimeMillis() + 4_000L, question, allowOnline)
+        requestCapture()
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (request == voiceGeneration && pendingVoice != null) requestCapture()
+        }, 4_100L)
+    }
+
+    private fun openVoiceActivity(request: Int, text: Boolean, draft: String? = null) {
         val callback = object : ResultReceiver(Handler(Looper.getMainLooper())) {
             override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
                 if (request != voiceGeneration || resultCode != Activity.RESULT_OK) return
                 val text = resultData?.getString(VoiceActivity.RESULT_TEXT) ?: return
-                pendingVoice = Question(SystemClock.uptimeMillis() + 4_000L, text,
-                    resultData.getBoolean(VoiceActivity.RESULT_SHARE))
-                requestCapture()
-                Handler(Looper.getMainLooper()).postDelayed({
-                    if (request == voiceGeneration && pendingVoice != null) requestCapture()
-                }, 4_100L)
+                submitQuestion(request, text, resultData.getBoolean(VoiceActivity.RESULT_SHARE))
             }
         }
         try {
             service.startActivity(Intent(service, VoiceActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(VoiceActivity.OPEN_TEXT, text)
+                .putExtra(VoiceActivity.OPEN_DRAFT, draft)
+                .putExtra(VoiceActivity.MIC_DIALOG, !text)
                 .putExtra(VoiceActivity.RETURN_RECEIVER, callback))
         } catch (_: ActivityNotFoundException) {
             voiceReply = { it.getString(R.string.voice_recognizer_missing) }
@@ -521,7 +594,7 @@ internal class AssistantOverlayController(
             clearOnlineReply()
             speech.stop()
         }
-        if (routeChanged) assistMemory = assistMemory.copy(recentRides = emptyList())
+        if (routeChanged) assistMemory = assistMemory.copy(recentRides = emptyList(), lastRecommendation = null)
         if (updated.screen != InDriveScreen.UNKNOWN) assistMemory = assistMemory.onScreen(updated)
     }
 
@@ -550,11 +623,23 @@ internal class AssistantOverlayController(
         voiceReply = null
         speech.cancelAutomatic()
         val screen = assistContext ?: return
+        val namedFare = referencedFare(question.text, context)
+        if (namedFare != null) {
+            debugLog("help route=local intent=FARE reason=explicit_ride options=${screen.rides.size}")
+            presentDecision(AssistDecision(AssistIntent.FARE, rides = listOf(namedFare.assistId)))
+            return
+        }
+        if (asksWhyThisRide(question.text) && (!beforeFare() || !question.text.trimEnd('?', ' ').equals("why", true))) {
+            debugLog("help route=local intent=WHY_RECOMMEND options=${screen.rides.size}")
+            presentDecision(AssistDecision(AssistIntent.WHY_RECOMMEND))
+            return
+        }
         val connection = onlineSettings.connection()
         if (!question.allowOnline || connection == null || !mayShareQuery(question.text)) {
             presentOffline(question, null)
             return
         }
+        debugLog("help route=external reason=contextual options=${screen.rides.size}")
         val version = screenVersion
         val languageTag = language.tag
         val sessionId = assistSessionId
@@ -568,9 +653,21 @@ internal class AssistantOverlayController(
             assistJob = null
             onlineStatus = null
             when {
-                reply?.decision != null -> presentDecision(reply.decision, destination = destinationIntent(question.text))
+                reply?.decision != null -> {
+                    val decision = reply.decision
+                    val corrected = if (asksForRideOptions(question.text) &&
+                        decision.intent in setOf(AssistIntent.GUIDE, AssistIntent.BUDGET, AssistIntent.RECOMMEND,
+                            AssistIntent.OPTIONS, AssistIntent.CONTEXT_HELP, AssistIntent.CLARIFY)) {
+                        decision.copy(intent = AssistIntent.OPTIONS, clarification = Clarification.NONE,
+                            budgetPkr = offlineDecision(question.text, memory)?.budgetPkr ?: decision.budgetPkr,
+                            clearBudget = false)
+                    } else decision
+                    debugLog("help response=validated intent=${corrected.intent} options=${screen.rides.size}")
+                    presentDecision(corrected, destination = destinationIntent(question.text))
+                }
                 reply?.outcome == "refused" -> showAssistMessage(R.string.ai_refused)
                 reply?.outcome == "private" -> presentOffline(question, R.string.ai_private)
+                reply?.outcome == "access" -> presentOffline(question, R.string.ai_access_denied)
                 else -> presentOffline(question, R.string.ai_offline)
             }
         }
@@ -582,6 +679,7 @@ internal class AssistantOverlayController(
         val decision = offlineDecision(question.text, assistMemory)
             ?: destination?.let { AssistDecision(AssistIntent.GUIDE, goal = GuidanceGoal.BOOK) }
         if (decision != null) {
+            debugLog("help route=local reason=fallback intent=${decision.intent} options=${context.options.size}")
             presentDecision(decision, notice, destination)
             return
         }
@@ -591,12 +689,16 @@ internal class AssistantOverlayController(
     private fun presentDecision(
         decision: AssistDecision, notice: Int? = null, destination: DestinationIntent? = null,
     ) {
-        val navigates = decision.intent in setOf(AssistIntent.GUIDE, AssistIntent.RECOMMEND, AssistIntent.REVIEW)
+        val navigates = decision.intent in setOf(AssistIntent.GUIDE, AssistIntent.RECOMMEND, AssistIntent.OPTIONS,
+            AssistIntent.REVIEW)
         val beforePreferences = assistMemory.preferences
-        if (decision.intent in setOf(AssistIntent.GUIDE, AssistIntent.RECOMMEND, AssistIntent.BUDGET, AssistIntent.REVIEW)) {
+        if (decision.intent in setOf(AssistIntent.GUIDE, AssistIntent.RECOMMEND, AssistIntent.OPTIONS,
+                AssistIntent.BUDGET, AssistIntent.REVIEW)) {
             val previousGoal = session.goal
             assistMemory = assistMemory.copy(preferences = beforePreferences.withGoal(previousGoal).updated(decision),
-                destination = destination ?: assistMemory.destination)
+                destination = destination ?: assistMemory.destination,
+                showOptions = decision.intent == AssistIntent.OPTIONS ||
+                    assistMemory.showOptions && decision.intent != AssistIntent.RECOMMEND)
             val requestedGoal = when {
                 decision.acRequired == false && previousGoal == GuidanceGoal.AC_CAR -> GuidanceGoal.AFFORDABLE_CAR
                 decision.vehicle in setOf(VehiclePreference.ANY, VehiclePreference.MOTORCYCLE) &&
@@ -614,10 +716,16 @@ internal class AssistantOverlayController(
         updateAssistContext()
         val groundedMemory = assistMemory.copy(preferences = assistMemory.preferences.withGoal(session.goal))
         val result = answer(decision, context, groundedMemory, session.mode, ::instructionFor, ::spokenReview)
+        val recommended = result.ride?.takeIf {
+            decision.intent in setOf(AssistIntent.RECOMMEND, AssistIntent.WHY_RECOMMEND) &&
+                groundedMemory.preferences.matches(it)
+        }
         assistMemory = assistMemory.copy(
-            recentRides = (result.references + assistMemory.recentRides).distinct().take(2),
+            recentRides = (listOfNotNull(result.ride?.assistId) + result.references + assistMemory.recentRides)
+                .distinct().take(2),
             recentControl = result.target ?: assistMemory.recentControl,
             clarification = decision.clarification,
+            lastRecommendation = recommended?.assistId ?: assistMemory.lastRecommendation,
         )
         onlineReply = true
         onlineRide = result.ride?.assistId
@@ -628,7 +736,7 @@ internal class AssistantOverlayController(
         }
         val cue = session.cueFor(plan)
         val target = result.ride?.target() ?: result.target?.let(::findVoiceTarget)
-            ?: cue?.target.takeIf { navigates }
+            ?: cue?.target.takeIf { navigates && result.ride == null && beforeFare() }
         if (target != null) showHighlight(target, emphasize = true) else clearHighlight(animate = false)
         val key = automaticSpeechKey(cue?.target).takeIf { navigates }
         voiceReply?.let { speech.say(key, resume = true, render = it) }
@@ -740,24 +848,46 @@ internal class AssistantOverlayController(
     private fun spokenReview(localized: Context): String =
         localized.getString(R.string.voice_review, *GuidanceExplanations.reviewValues(localized, context).toTypedArray())
 
+    private fun currentFareMessage(localized: Context): String? {
+        if (session.status == GuidanceStatus.ACTIVE && assistMemory.showOptions && !beforeFare()) {
+            return budgetOptionsAnswer(context, assistMemory.preferences.withGoal(session.goal)).text(localized)
+        }
+        val advice = plan.advice?.takeIf { session.status == GuidanceStatus.ACTIVE } ?: return null
+        val preferences = assistMemory.preferences.withGoal(session.goal)
+        return advice.option?.let { describeRideRecommendation(localized, it, preferences, context.options) }
+            ?: describeRideGap(localized, rideGap(context.options, preferences), preferences.budgetPkr)
+    }
+
     private fun renderAdvice(localized: Context, advice: RideAdvice): String =
         buildList {
             val option = advice.option
-            if (option?.fare != null) add(localized.getString(R.string.voice_recommendation,
-                option.category, GuidanceExplanations.formatFare(localized, option.fare)))
-            addAll(GuidanceExplanations.recommendationNotes(localized, advice))
+            if (option?.fare != null) add(describeRideRecommendation(
+                localized, option, assistMemory.preferences.withGoal(session.goal), context.options,
+            ))
+            addAll(GuidanceExplanations.recommendationNotes(localized, advice.copy(incomplete = false)))
         }.joinToString(" ")
 
     private fun speakGuidance(target: ResolvedTarget?) {
-        val key = automaticSpeechKey(target)
+        val preferences = assistMemory.preferences.withGoal(session.goal)
+        if (assistMemory.showOptions && !beforeFare()) {
+            val options = budgetOptionsAnswer(context, preferences)
+            speech.automatic(listOf(TaskPhase.COMPARE_RIDES, preferences, options.references), render = options.text)
+            return
+        }
+        val gap = plan.advice?.takeIf { it.option == null }
+            ?.let { rideGap(context.options, preferences) }
+        val key = automaticSpeechKey(target)?.let { if (gap == null) it else Triple(it, gap.reason, gap.ride?.key) }
         val phase = plan.phase
-        val onQueued = { debugLog("Spoken guidance queued: $phase") }
         val advice = plan.advice
+        val onQueued = {
+            advice?.option?.let { assistMemory = assistMemory.copy(lastRecommendation = it.assistId) }
+            debugLog("Spoken guidance queued: $phase")
+        }
         when {
             session.goal == GuidanceGoal.REVIEW && plan.phase == TaskPhase.REVIEW_RIDE ->
                 speech.automatic(key, onQueued, ::spokenReview)
             advice != null -> speech.automatic(key, onQueued) {
-                if (assistMemory.preferences.active && advice.option == null) it.getString(R.string.ai_no_match)
+                if (gap != null) describeRideGap(it, gap, preferences.budgetPkr)
                 else renderAdvice(it, advice)
             }
             else -> speech.automatic(key, onQueued, ::instructionFor)
@@ -776,10 +906,32 @@ internal class AssistantOverlayController(
     }
 
     private fun closePanel() {
+        if (inlineVoice.active) {
+            inlineVoice.cancel()
+            onlineStatus = null
+        }
         removeWindow(panel, "panel")
         panel = null
         panelBounds = null
         updateGraphicsViewport()
+    }
+
+    private fun endGuidance() {
+        inlineVoice.cancel()
+        cancelAssist()
+        clearOnlineReply()
+        assistMemory = AssistMemory()
+        assistSessionId = UUID.randomUUID().toString()
+        session.end()
+        requestedDestination = null
+        waitingForSpokenFare = false
+        transcript = null
+        replyBeforeMic = null
+        voiceReply = null
+        voiceFocus = null
+        speech.clear()
+        clearHighlight(animate = true)
+        updatePanel()
     }
 
     private fun dragBubble(dx: Float, dy: Float) {

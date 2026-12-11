@@ -2,4 +2,7 @@
 <resources>
 
     <style name="Theme.Sahulat" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Sahulat.Microphone" parent="android:Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

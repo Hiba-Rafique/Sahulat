@@ -10,6 +10,8 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import com.example.sahulat.R
@@ -37,6 +39,7 @@ internal class AssistantPanel(
     private val onClose: () -> Unit,
     private val onSpeak: () -> Unit,
     private val onType: () -> Unit,
+    private val onEditTranscript: () -> Unit,
     private val onOnlineSettings: () -> Unit,
     private val onCancelOnline: () -> Unit,
     private val onReplay: () -> Unit,
@@ -45,14 +48,13 @@ internal class AssistantPanel(
     private val onReadReview: () -> Unit,
     private val onExplainControls: () -> Unit,
 ) : LinearLayout(context) {
-    private enum class Page { MAIN, GOALS, FARES, REVIEW, CONTROLS, MORE }
+    private enum class Page { MAIN, GOALS, FARES, REVIEW, CONTROLS, MORE, SETTINGS }
 
     private data class FareCard(
         val id: String,
         val category: String,
         val vehicle: Vehicle,
         val amount: String,
-        val summaryAmount: String,
         val estimated: Boolean,
         val selected: Boolean,
         val recommended: Boolean,
@@ -78,6 +80,7 @@ internal class AssistantPanel(
         val onlineBusy: Boolean,
         val hasConversation: Boolean,
         val answerRides: List<String>,
+        val transcript: String?,
     )
 
     private val pale = Color.rgb(226, 245, 234)
@@ -87,12 +90,10 @@ internal class AssistantPanel(
         isAccessibilityHeading = true
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val back = button("", AssistantIcon.BACK) { show(Page.MAIN) }.apply {
+    private val back = button("", AssistantIcon.BACK) {
+        show(if (page == Page.GOALS || page == Page.SETTINGS) Page.MORE else Page.MAIN)
+    }.apply {
         contentDescription = context.getString(R.string.panel_back)
-        gravity = Gravity.CENTER
-    }
-    private val microphone = button("", AssistantIcon.MIC, primary = true, onClick = onSpeak).apply {
-        contentDescription = context.getString(R.string.voice_input)
         gravity = Gravity.CENTER
     }
     private val body = LinearLayout(context).apply {
@@ -117,7 +118,6 @@ internal class AssistantPanel(
             gravity = Gravity.CENTER_VERTICAL
             setPaddingRelative(context.dp(14), 0, context.dp(4), 0)
             addView(back, LayoutParams(context.dp(48), context.dp(48)).apply { marginEnd = context.dp(8) })
-            addView(microphone, LayoutParams(context.dp(48), context.dp(48)).apply { marginEnd = context.dp(8) })
             addView(title, LayoutParams(0, -2, 1f))
             addView(button("", AssistantIcon.CLOSE) { onClose() }.apply {
                 contentDescription = context.getString(R.string.assistant_close)
@@ -143,6 +143,7 @@ internal class AssistantPanel(
         onlineBusy: Boolean,
         hasConversation: Boolean,
         answerRides: List<String>,
+        transcript: String?,
     ) {
         val recommendation = plan.advice?.option
         val unavailable = context.getString(R.string.value_unavailable)
@@ -152,7 +153,6 @@ internal class AssistantPanel(
                 it.fare?.let { fare ->
                     context.getString(R.string.fare_amount, fare.currency, fare.amount.toPlainString())
                 } ?: unavailable,
-                it.fare?.let { fare -> GuidanceExplanations.formatFare(context, fare) } ?: unavailable,
                 it.fare?.kind == FareKind.ESTIMATED, it.selected, it == recommendation, it.targetBounds == null,
             )
         }.sortedWith(compareByDescending<FareCard> { it.recommended }.thenByDescending { it.selected })
@@ -167,21 +167,26 @@ internal class AssistantPanel(
             },
             fares, GuidanceExplanations.recommendationNotes(context, plan.advice),
             GuidanceExplanations.concepts(screen, mode), GuidanceExplanations.reviewValues(context, screen),
-            voiceMessage, voiceEnabled, speechPaused, voiceNote, onlineBusy, hasConversation, answerRides,
+            voiceMessage, voiceEnabled, speechPaused, voiceNote, onlineBusy, hasConversation, answerRides, transcript,
         )
         val before = presentation
         presentation = updated
         val relevantChange = when (page) {
-            Page.MAIN -> before == null || before.copy(review = updated.review, concepts = updated.concepts) != updated
-            Page.GOALS -> before?.goal != updated.goal
-            Page.FARES -> before?.fares != updated.fares || before.comparisonNotes != updated.comparisonNotes
-            Page.REVIEW -> before?.review != updated.review
+            Page.MAIN -> before?.message != updated.message || before.voiceMessage != updated.voiceMessage ||
+                before.status != updated.status || before.continuous != updated.continuous ||
+                before.stage != updated.stage || before.voiceEnabled != updated.voiceEnabled ||
+                before.onlineBusy != updated.onlineBusy || before.answerRides != updated.answerRides ||
+                (updated.answerRides.size > 1 && before.fares != updated.fares)
+            Page.GOALS -> before?.goal != updated.goal || before.mode != updated.mode
+            Page.FARES -> before?.fares != updated.fares || before.comparisonNotes != updated.comparisonNotes ||
+                before.answerRides != updated.answerRides
+            Page.REVIEW -> before?.review != updated.review || before.stage != updated.stage
             Page.CONTROLS -> before?.concepts != updated.concepts
-            Page.MORE -> before?.clear != updated.clear || before.status != updated.status ||
-                before.continuous != updated.continuous ||
-                before.voiceEnabled != updated.voiceEnabled || before.speechPaused != updated.speechPaused ||
-                before.voiceNote != updated.voiceNote || before.onlineBusy != updated.onlineBusy ||
-                before.hasConversation != updated.hasConversation
+            Page.MORE -> before?.status != updated.status || before.continuous != updated.continuous ||
+                before.stage != updated.stage || before.onlineBusy != updated.onlineBusy ||
+                before.hasConversation != updated.hasConversation || before.transcript != updated.transcript
+            Page.SETTINGS -> before?.clear != updated.clear || before.voiceEnabled != updated.voiceEnabled ||
+                before.speechPaused != updated.speechPaused || before.voiceNote != updated.voiceNote
         }
         if (relevantChange) render()
     }
@@ -203,7 +208,7 @@ internal class AssistantPanel(
         if (this.compact == compact && this.sideBySide == sideBySide) return
         this.compact = compact
         this.sideBySide = sideBySide
-        if (page == Page.MAIN || page == Page.GOALS) render()
+        if (page == Page.REVIEW || page == Page.GOALS) render()
     }
 
     private fun show(next: Page, announcePage: Boolean = true) {
@@ -224,10 +229,10 @@ internal class AssistantPanel(
             Page.REVIEW -> R.string.panel_review
             Page.CONTROLS -> R.string.panel_controls
             Page.MORE -> R.string.panel_more
+            Page.SETTINGS -> R.string.panel_settings
         })
         if (title.text != heading) title.text = heading
         back.visibility = if (page == Page.MAIN) GONE else VISIBLE
-        microphone.visibility = if (page == Page.MAIN) VISIBLE else GONE
         body.removeAllViews()
         when (page) {
             Page.MAIN -> mainPage(state)
@@ -239,57 +244,75 @@ internal class AssistantPanel(
                 concepts.forEach { body.addSpaced(label(15f).apply { setText(it) }) }
             }
             Page.MORE -> morePage(state)
+            Page.SETTINGS -> settingsPage(state)
         }
         scroll.post { scroll.scrollTo(0, position) }
     }
 
     private fun mainPage(state: Presentation) {
-        fun addContext() {
-            state.stage?.let { body.addSpaced(progress(it)) }
-            body.addSpaced(label(15f).apply {
-                if (state.voiceMessage == null) setText(state.message) else text = state.voiceMessage
-                accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
-            })
+        val status = label(17f).apply {
+            if (state.voiceMessage == null) setText(state.message) else text = state.voiceMessage
+            accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        if (!compact) addContext()
-        val active = state.status == GuidanceStatus.ACTIVE
-        val primary = when {
-            active && !state.continuous -> R.string.assistant_show_help
-            active -> R.string.assistant_pause
-            state.status == GuidanceStatus.IDLE -> R.string.assistant_guide
-            else -> R.string.assistant_resume
-        }
-        body.addSpaced(button(context.getString(primary), if (primary == R.string.assistant_pause)
-            AssistantIcon.PAUSE else AssistantIcon.PLAY, primary = true) {
-            if (active && !state.continuous) onRequestHelp() else onSessionAction()
-        })
-        if (compact) addContext()
         if (state.onlineBusy) {
+            body.addSpaced(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                if (state.voiceMessage == context.getString(R.string.voice_listening)) {
+                    addView(ImageView(context).apply {
+                        setImageDrawable(AssistantIcon.MIC.drawable(AssistantGreen, context.dp(24)))
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LayoutParams(context.dp(32), context.dp(32)))
+                }
+                addView(status, LayoutParams(0, -2, 1f))
+                addView(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
+                    isIndeterminate = true
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LayoutParams(context.dp(24), context.dp(24)))
+            })
             body.addSpaced(button(context.getString(R.string.ai_cancel), AssistantIcon.CLOSE, onClick = onCancelOnline))
+            return
         }
-        if (state.voiceEnabled) body.addSpaced(button(context.getString(R.string.voice_replay), AssistantIcon.SPEAKER, onClick = onReplay))
-        val goal = button(context.getString(shortGoal(state.goal)), goalIcon(state.goal)) { show(Page.GOALS) }
-        goal.contentDescription = context.getString(R.string.assistant_goal, context.getString(state.goal.label))
-        val mode = button(context.getString(state.mode.label), AssistantIcon.HELP, onClick = onToggleMode)
-        mode.contentDescription = context.getString(R.string.panel_mode_action, context.getString(state.mode.label))
-        body.addSpaced(pair(goal, mode))
-
-        state.answerRides.mapNotNull { id -> state.fares.firstOrNull { it.id == id && !it.obscured } }.forEach { fare ->
-            body.addSpaced(infoCard(if (fare.vehicle == Vehicle.MOTORCYCLE) AssistantIcon.MOTO else AssistantIcon.CAR,
-                fare.category, fare.amount, emphasized = fare.id == state.answerRides.firstOrNull()))
+        body.addSpaced(status)
+        if (state.answerRides.size > 1) {
+            val cards = state.answerRides.take(2).mapNotNull { id -> state.fares.firstOrNull { it.id == id } }
+                .map { fare ->
+                    infoCard(if (fare.vehicle == Vehicle.MOTORCYCLE) AssistantIcon.MOTO else AssistantIcon.CAR,
+                        fare.category, fare.amount, emphasized = fare.id == state.answerRides.first())
+                }
+            if (cards.size == 2 && sideBySide) body.addSpaced(pair(cards[0], cards[1]))
+            else cards.forEach { body.addSpaced(it) }
         }
-        val recommended = state.fares.firstOrNull { it.recommended && it.id !in state.answerRides }
-        if (recommended != null) {
-            body.addSpaced(button(context.getString(R.string.panel_recommend, recommended.category, recommended.summaryAmount),
-                AssistantIcon.CHECK) { show(Page.FARES) })
-        }
-        if (state.stage == 1 || state.stage == 2 || state.fares.isNotEmpty()) {
-            body.addSpaced(pair(
+        body.addSpaced(button(context.getString(R.string.ai_ask), AssistantIcon.MIC, primary = true, onClick = onSpeak))
+        when {
+            state.answerRides.size > 1 -> body.addSpaced(
                 button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) },
-                button(context.getString(R.string.panel_review), AssistantIcon.REVIEW) { show(Page.REVIEW) },
-            ))
+            )
+            state.voiceEnabled && state.voiceMessage != null -> body.addSpaced(
+                button(context.getString(R.string.voice_replay), AssistantIcon.SPEAKER, onClick = onReplay),
+            )
+            state.stage == 1 || state.stage == 2 -> body.addSpaced(
+                button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) },
+            )
+            else -> addGuidanceButton(state)
         }
         body.addSpaced(button(context.getString(R.string.panel_more), AssistantIcon.MORE) { show(Page.MORE) })
+    }
+
+    private fun addGuidanceButton(state: Presentation, showPause: Boolean = false) {
+        val action = when (state.status) {
+            GuidanceStatus.IDLE -> R.string.assistant_guide
+            GuidanceStatus.PAUSED -> R.string.assistant_resume
+            GuidanceStatus.ACTIVE -> when {
+                showPause -> R.string.assistant_pause
+                !state.continuous -> R.string.assistant_show_help
+                else -> return
+            }
+            GuidanceStatus.SUSPENDED -> return
+        }
+        val icon = if (action == R.string.assistant_pause) AssistantIcon.PAUSE else AssistantIcon.PLAY
+        body.addSpaced(button(context.getString(action), icon) {
+            if (action == R.string.assistant_show_help) onRequestHelp() else onSessionAction()
+        })
     }
 
     private fun goalPage(state: Presentation) {
@@ -318,11 +341,15 @@ internal class AssistantPanel(
         } else {
             cards.forEach { body.addSpaced(it) }
         }
+        body.addSpaced(button(context.getString(state.mode.label), AssistantIcon.HELP, onClick = onToggleMode).apply {
+            contentDescription = context.getString(R.string.panel_mode_action, context.getString(state.mode.label))
+        })
     }
 
     private fun faresPage(state: Presentation) {
         if (state.fares.isEmpty()) body.addSpaced(label(15f).apply { setText(R.string.panel_no_fares) })
-        state.fares.forEach { ride ->
+        state.fares.sortedBy { state.answerRides.indexOf(it.id).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
+            .forEach { ride ->
             val vehicle = when (ride.vehicle) {
                 Vehicle.MOTORCYCLE -> AssistantIcon.MOTO
                 Vehicle.CAR -> AssistantIcon.CAR
@@ -334,12 +361,14 @@ internal class AssistantPanel(
                 if (ride.estimated) add(context.getString(R.string.panel_estimate))
                 if (ride.obscured) add(context.getString(R.string.panel_scroll_ride))
             }
-            body.addSpaced(infoCard(vehicle, ride.category, ride.amount, tags.joinToString(" · "), ride.recommended))
+            body.addSpaced(infoCard(vehicle, ride.category, ride.amount, tags.joinToString(" · "),
+                ride.recommended || ride.id == state.answerRides.firstOrNull()))
         }
         state.comparisonNotes.forEach { note -> body.addSpaced(label(14f).apply { text = note }) }
     }
 
     private fun reviewPage(state: Presentation) {
+        if (!compact) state.stage?.let { body.addSpaced(progress(it)) }
         val fields = listOf(
             R.string.panel_pickup to AssistantIcon.PIN, R.string.panel_destination to AssistantIcon.FLAG,
             R.string.panel_ride to AssistantIcon.CAR, R.string.panel_current_fare to AssistantIcon.PRICE,
@@ -355,6 +384,26 @@ internal class AssistantPanel(
     }
 
     private fun morePage(state: Presentation) {
+        if (state.transcript != null) {
+            body.addSpaced(label(14f).apply { text = context.getString(R.string.ai_you_said, state.transcript) })
+            body.addSpaced(button(context.getString(R.string.ai_edit_question), AssistantIcon.HELP,
+                onClick = onEditTranscript))
+        }
+        body.addSpaced(button(context.getString(R.string.ai_type), AssistantIcon.HELP, onClick = onType))
+        body.addSpaced(button(context.getString(R.string.panel_goals), AssistantIcon.FLAG) { show(Page.GOALS) })
+        if (state.stage == 1 || state.stage == 2) {
+            body.addSpaced(button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) })
+            body.addSpaced(button(context.getString(R.string.panel_review), AssistantIcon.REVIEW) { show(Page.REVIEW) })
+        }
+        if (state.status == GuidanceStatus.ACTIVE && !state.continuous) addGuidanceButton(state)
+        addGuidanceButton(state, showPause = true)
+        if (state.status != GuidanceStatus.IDLE || state.hasConversation || state.onlineBusy) {
+            body.addSpaced(button(context.getString(R.string.assistant_end), AssistantIcon.CLOSE, onClick = onEnd))
+        }
+        body.addSpaced(button(context.getString(R.string.panel_settings), AssistantIcon.SETTINGS) { show(Page.SETTINGS) })
+    }
+
+    private fun settingsPage(state: Presentation) {
         state.voiceNote?.let { body.addSpaced(label(14f).apply { setText(it) }) }
         body.addSpaced(button(context.getString(if (state.voiceEnabled) R.string.voice_mute else R.string.voice_unmute),
             AssistantIcon.SPEAKER, onClick = onMute))
@@ -362,17 +411,9 @@ internal class AssistantPanel(
             context.getString(if (state.speechPaused) R.string.voice_resume_speech else R.string.voice_pause_speech),
             AssistantIcon.PAUSE, onClick = onPauseSpeech,
         ))
-        if (state.status == GuidanceStatus.ACTIVE && !state.continuous) {
-            body.addSpaced(button(context.getString(R.string.assistant_pause), AssistantIcon.PAUSE, onClick = onSessionAction))
-        }
         body.addSpaced(button(context.getString(R.string.panel_controls), AssistantIcon.HELP) { show(Page.CONTROLS) })
-        body.addSpaced(button(context.getString(R.string.panel_review), AssistantIcon.REVIEW) { show(Page.REVIEW) })
-        body.addSpaced(button(context.getString(R.string.ai_type), AssistantIcon.HELP, onClick = onType))
         body.addSpaced(button(context.getString(R.string.ai_settings), AssistantIcon.SETTINGS, onClick = onOnlineSettings))
         if (state.clear) body.addSpaced(button(context.getString(R.string.assistant_clear), AssistantIcon.CLOSE, onClick = onClear))
-        if (state.status != GuidanceStatus.IDLE || state.hasConversation || state.onlineBusy) {
-            body.addSpaced(button(context.getString(R.string.assistant_end), AssistantIcon.CLOSE, onClick = onEnd))
-        }
     }
 
     private fun progress(stage: Int) = LinearLayout(context).apply {

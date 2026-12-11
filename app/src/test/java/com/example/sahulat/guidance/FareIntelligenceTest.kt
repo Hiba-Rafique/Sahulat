@@ -23,6 +23,15 @@ class FareIntelligenceTest {
     }
 
     @Test
+    fun readsPakistaniAndArabicDigitsAndBareAmountsInTrustedFareNodes() {
+        for (label in listOf("600", "600.00", "۶۰۰", "٦٠٠٫٠٠")) {
+            assertEquals("600", FareParser.parse(label, FareKind.DISPLAYED, "PKR")?.amount?.toPlainString())
+            assertNull(FareParser.parse(label, FareKind.DISPLAYED))
+        }
+        assertEquals("1200", FareParser.parse("PKR ۱٬۲۰۰", FareKind.DISPLAYED)?.amount?.toPlainString())
+    }
+
+    @Test
     fun comparesOnlyEligibleComparableRidesAndRecalculatesWhenPricesChange() {
         val moto = ride("Moto", Vehicle.MOTORCYCLE, AirConditioning.UNKNOWN, "118")
         val mini = ride("Mini", Vehicle.CAR, AirConditioning.NO, "289", selected = true)

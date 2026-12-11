@@ -51,7 +51,7 @@ Invoke-RestMethod http://127.0.0.1:8765/assist -Headers $headers -ContentType 'a
 Remove-Variable backendCredential,headers
 ```
 
-Authenticated health reports configured models eligible to try or in cooldown. Eligibility is inferred from configuration and recent failures. A successful request and its model in the backend log establish account access. An unconfigured service returns the structured offline outcome.
+Authenticated health reports configured models eligible to try or in cooldown. Its `cooldowns` field shows the reason and seconds remaining. An entry named `*` applies to the whole provider. Failed grounding, invalid structured replies, and timeouts cut short by the overall request deadline trigger fallback for that question without cooling the model for other users. Check the Render service logs for the request ID and its provider outcomes. A successful request and its model in the backend log establish account access. An unconfigured service returns the structured offline outcome.
 
 ## Connect the Android debug app
 
@@ -61,12 +61,13 @@ From the project root, with the phone connected and authorized:
 .\run.ps1
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 & $adb reverse tcp:8765 tcp:8765
+.\provision-online.ps1 -BackendUrl http://127.0.0.1:8765
 .\logs.ps1
 ```
 
 When multiple devices are listed, add `-s DEVICE_SERIAL` before `reverse`. For an emulator, use `http://10.0.2.2:8765` or set up ADB reverse for that emulator separately.
 
-In Sahulat, open **Online assistance** on the dashboard or from the overlay’s **More** menu. Enable it, enter `http://127.0.0.1:8765` and the backend access token, then save. Open inDrive, use the floating assistant’s microphone or **Type a question**, and approve the exact wording for an online request. To verify continuity, try a budget-and-AC request on Home, enter a route manually, and stop at the fare preview. Compare guidance against the visible fares. The phone reuses preferences locally at each step.
+In Sahulat, open **Online help** and choose **Yes, use online help** or **No, stay offline**. Then open inDrive and ask with the floating assistant. To verify continuity, ask for a ride within your budget on Home, enter the route manually, and stop at the fare preview. The phone reuses your preferences locally at each step.
 
 ## Routing and later deployment
 
@@ -85,4 +86,14 @@ Push the source files to your Git repository. Keep `.env` on your laptop. In Ren
 | Start command | `uvicorn main:app --host 0.0.0.0 --port $PORT --no-access-log` |
 | Health check path | `/health` |
 
-Add `GEMINI_API_KEY`, `GEMINI_MODELS`, `GROQ_API_KEY`, `GROQ_MODELS`, and `SAHULAT_BACKEND_TOKEN` in Render’s **Environment** settings. Use a separate random backend token for the hosted service. Enter the HTTPS Render URL and that token in Sahulat. Use the free instance for a demo if you are comfortable waiting for it to wake after idle time. Visit `/health` and wait for an OK response before opening Sahulat. [Render deployment settings](https://render.com/docs/your-first-deploy) · [Render free instance limits](https://render.com/docs/free)
+Add `GEMINI_API_KEY`, `GEMINI_MODELS`, `GROQ_API_KEY`, `GROQ_MODELS`, and `SAHULAT_BACKEND_TOKEN` in Render’s **Environment** settings. The person setting up a demo phone installs the debug app with `.\run.ps1` and runs `.\provision-online.ps1` from the project root. The provisioning script reads the hosted service's matching token from the developer’s ignored `backend/.env`, validates it, and writes it to app-private storage. It defaults to `https://sahulat-1ddh.onrender.com`. Pass `-BackendUrl` to use another deployment. The person using the phone only sees the Yes or No choice. Public distribution requires a production enrollment mechanism with individual credentials. For a free instance, visit `/health` and wait for an OK response before a demo. [Render deployment settings](https://render.com/docs/your-first-deploy) · [Render free instance limits](https://render.com/docs/free)
+
+The default provider order is now `groq,gemini`. On Render, set `GROQ_MODELS=openai/gpt-oss-20b,openai/gpt-oss-120b` to try the faster Groq model first, and `GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.6-flash` for the tested fallback list. Set `SAHULAT_PROVIDER_ORDER` to override the provider order. These defaults are based on a small synthetic budget and follow-up comparison, so check provider outcomes again on live traffic before changing timeouts.
+
+For budget lists, the backend interprets intent and checks optional references. Sahulat performs the arithmetic against the observed fare rows. It highlights only current selectable bounds. The Android pilot interprets bare amounts as PKR when a known fare node has no explicit currency anywhere on that screen. It keeps speech and text local when the private-detail check blocks online sharing.
+
+### Enable online help for fresh installs
+
+Deploy this backend update, then add `SAHULAT_PUBLIC_HELP=true` in Render’s **Environment** settings. A fresh app install uses Sahulat’s hosted guest endpoint after the user chooses **Yes, use online help**. It requires neither a code nor ADB provisioning. The original private route remains available to configured developer devices.
+
+Guest access is a limited demo mode. It accepts the same validated Sahulat requests and has a limit of four AI questions per source address per ten minutes and 40 guest AI questions per server process per 24 hours. Existing concurrency and request limits also apply. The in-memory limits reset when the service restarts. Configure provider-side quotas or spending controls before enabling guest help. For general public distribution, use shared quotas that survive restarts and per-install attestation or individual authentication.

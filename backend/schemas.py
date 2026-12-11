@@ -11,8 +11,7 @@ Money = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,9}(\.[0-9]{1,2})?$")
 Currency = Literal["Rs", "PKR", "USD", "EUR", "GBP", "AED", "INR", "BDT"]
 Budget = Annotated[int, Field(ge=1, le=1_000_000)]
 
-# Unstructured addresses cannot be reliably detected. The app also requires the user
-# to review the exact wording before sending any question to online assistance.
+# Block common private details before contacting a provider.
 PRIVATE_QUERY = re.compile(
     r"https?://|www\.|@|(?:\d[\s()+.-]*){7,}|"
     r"\b(?:address|street|avenue|block|house\s*(?:no|number)|phone\s*(?:no|number)|cnic)\b"
@@ -24,6 +23,23 @@ BUDGET_CONTEXT = re.compile(
     r"|بجٹ|پاس|صرف|زیادہ سے زیادہ|خرچ", re.IGNORECASE,
 )
 RUPEES = re.compile(r"\b(?:pkr|rs|rupees?|rup[ae]y[e]?)\b|روپے|روپیہ", re.IGNORECASE)
+BUDGET_WORD = re.compile(r"\bbudget\b|بجٹ", re.IGNORECASE)
+RIDE_LIMIT = re.compile(
+    r"(?:under|within|se kam|mein|میں|سے کم).{0,28}(?:ride|car|gari|sawari|سواری|گاڑی)"
+    r"|(?:ride|car|gari|sawari|سواری|گاڑی).{0,28}(?:under|within|se kam|سے کم)", re.IGNORECASE,
+)
+RIDE_OPTIONS = re.compile(
+    r"\b(?:options?|which rides|what rides|show (?:me )?rides|sawariy+a+n?)\b|سواریاں|کون سی سواریاں",
+    re.IGNORECASE,
+)
+HUNDREDS = (
+    ("one", "ek", "ایک"), ("two", "do", "دو"), ("three", "teen", "تین"), ("four", "char", "chaar", "چار"),
+    ("five", "panch", "paanch", "پانچ"), ("six", "chay", "chhe", "chheh", "چھ"),
+    ("seven", "saat", "سات"), ("eight", "aath", "آٹھ"), ("nine", "nau", "نو"),
+)
+HUNDRED_VALUES = {alias: index * 100 for index, aliases in enumerate(HUNDREDS, 1) for alias in aliases}
+SPOKEN_HUNDREDS = re.compile(r"(?<!\w)(" + "|".join(HUNDRED_VALUES) + r")\s+(?:hundred|sau|so|سو)(?!\w)",
+                            re.IGNORECASE)
 AC_CAR = re.compile(
     r"\b(?:a/?c|air.conditioned)\s+(?:wali\s+)?(?:car|gaari|gari)\b|اے\s*سی\s*والی\s*گاڑی",
     re.IGNORECASE,
@@ -31,14 +47,17 @@ AC_CAR = re.compile(
 
 
 def query_amounts(query):
-    return [int(value.replace(",", "")) for value in re.findall(
+    numeric = [int(value.replace(",", "")) for value in re.findall(
         r"(?<![\w.,])(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,7})(?!\w|[.,]\d)", query
     )]
+    return numeric + [HUNDRED_VALUES[item.lower()] for item in SPOKEN_HUNDREDS.findall(query)]
 
 
 def stated_budget(query):
     amounts = query_amounts(query)
-    if len(amounts) != 1 or not BUDGET_CONTEXT.search(query) or not RUPEES.search(query):
+    if len(amounts) != 1 or not (
+        BUDGET_WORD.search(query) or RIDE_LIMIT.search(query) or BUDGET_CONTEXT.search(query) and RUPEES.search(query)
+    ):
         return None
     amount = amounts[0]
     return amount if 1 <= amount <= 1_000_000 else None
@@ -61,6 +80,9 @@ class Ride(StrictModel):
     fare: Fare | None
     visible: bool
     selected: bool
+    category: Literal["MOTO", "MINI", "RIDE_AC", "PREMIUM", "COMFORT", "ECONOMY", "RIDE"] | None = None
+    passengers: Annotated[int, Field(ge=1, le=12)] | None = None
+    eta_minutes: Annotated[int, Field(ge=0, le=180)] | None = None
 
 
 class Memory(StrictModel):
@@ -98,22 +120,23 @@ class AssistRequest(StrictModel):
 
 class Decision(StrictModel):
     # The model selects the response template. The phone fills it with current facts.
-    intent: Literal["GUIDE", "RECOMMEND", "COMPARE", "SAVINGS", "BUDGET", "EXPLAIN", "FARE",
-                    "PAYMENT", "REVIEW", "COMFORT", "PRICE_REASON", "CHOICE", "CLARIFY", "UNAVAILABLE", "UNRELATED"]
-    goal: Goal | None
-    budget_pkr: Budget | None
-    clear_budget: bool
-    vehicle: Literal["ANY", "CAR", "MOTORCYCLE", "NO_MOTORCYCLE"] | None
-    ac_required: bool | None
-    target: Control | None
-    rides: Annotated[list[RideId], Field(max_length=2)]
-    cheaper_alternative: bool
-    clarification: Literal["NONE", "BUDGET", "VEHICLE", "AC", "REFERENCE"]
+    intent: Literal["GUIDE", "RECOMMEND", "OPTIONS", "CONTEXT_HELP", "COMPARE", "SAVINGS", "BUDGET", "EXPLAIN", "FARE",
+                    "PAYMENT", "REVIEW", "COMFORT", "PRICE_REASON", "WHY_RECOMMEND", "CHOICE",
+                    "CLARIFY", "UNAVAILABLE", "UNRELATED"]
+    goal: Goal | None = None
+    budget_pkr: Budget | None = None
+    clear_budget: bool = False
+    vehicle: Literal["ANY", "CAR", "MOTORCYCLE", "NO_MOTORCYCLE"] | None = None
+    ac_required: bool | None = None
+    target: Control | None = None
+    rides: Annotated[list[RideId], Field(max_length=12)] = Field(default_factory=list)
+    cheaper_alternative: bool = False
+    clarification: Literal["NONE", "BUDGET", "VEHICLE", "AC", "REFERENCE"] = "NONE"
 
 
 def grounded(decision: Decision, request: AssistRequest) -> bool:
     context = request.context
-    rides = {ride.id for ride in context.rides if ride.visible}
+    rides = {ride.id for ride in context.rides}
     digits = set(query_amounts(request.query))
     return (
         (decision.target is None or decision.target in context.controls)
@@ -125,12 +148,42 @@ def grounded(decision: Decision, request: AssistRequest) -> bool:
     )
 
 
+def validate_decision(decision: Decision, request: AssistRequest):
+    context = request.context
+    budget = stated_budget(request.query)
+    ride_ids = {ride.id for ride in context.rides}
+    changes = {}
+    available_rides = list(dict.fromkeys(ride for ride in decision.rides if ride in ride_ids))
+    if available_rides != decision.rides:
+        changes["rides"] = available_rides
+    if decision.target is not None and decision.target not in context.controls:
+        changes["target"] = None
+    if decision.budget_pkr is not None and decision.budget_pkr not in query_amounts(request.query):
+        changes["budget_pkr"] = None
+    if budget is not None and decision.intent in {"RECOMMEND", "OPTIONS", "BUDGET", "GUIDE", "CLARIFY", "CONTEXT_HELP"}:
+        if decision.budget_pkr != budget or decision.clear_budget:
+            changes.update(budget_pkr=budget, clear_budget=False)
+        if RIDE_OPTIONS.search(request.query) and decision.intent != "OPTIONS":
+            changes.update(intent="OPTIONS", clarification="NONE")
+    if decision.intent == "EXPLAIN" and changes.get("target", decision.target) is None:
+        target = next((value for value in (context.focused, request.memory.recent_control)
+                       if value is not None and value in context.controls), None)
+        if target is not None:
+            changes["target"] = target
+        else:
+            changes.update(intent="CONTEXT_HELP", clarification="NONE")
+    if changes.get("intent", decision.intent) == "CLARIFY" and decision.clarification == "NONE":
+        changes["intent"] = "CONTEXT_HELP"
+    return decision.model_copy(update=changes), sorted(changes)
+
+
 def provider_schema():
     schema = Decision.model_json_schema()
+    schema["required"] = list(schema["properties"])
     # Use the portable subset shared by both providers. Pydantic checks the full constraints.
     def clean(value):
         if isinstance(value, dict):
             return {key: clean(item) for key, item in value.items()
-                    if key not in {"title", "pattern", "minimum", "maximum", "maxItems"}}
+                    if key not in {"title", "pattern", "minimum", "maximum", "maxItems", "default"}}
         return [clean(item) for item in value] if isinstance(value, list) else value
     return clean(schema)

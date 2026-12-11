@@ -43,6 +43,32 @@ class AssistContextTest {
         assertNull(cheapestObserved(listOf(a, b.copy(fare = bFare.copy(currency = "USD"))), RidePreferences()))
     }
 
+    @Test fun recommendationExplainsWhyNoRideMatches() {
+        val preference = RidePreferences(300, VehiclePreference.CAR, acRequired = true)
+        assertEquals(RideGap(RideGapReason.OVER_BUDGET, a), rideGap(listOf(a, b), preference))
+        assertEquals(RideGap(RideGapReason.NO_AC, b), rideGap(listOf(b), preference))
+        assertEquals(RideGap(RideGapReason.AC_UNKNOWN, c), rideGap(listOf(c), preference))
+        assertEquals(RideGap(RideGapReason.PRICES_MISSING), rideGap(listOf(a.copy(fare = null)), preference))
+        assertEquals(RideGap(RideGapReason.NO_VEHICLE),
+            rideGap(listOf(b.copy(vehicle = Vehicle.MOTORCYCLE)), preference))
+    }
+
+    @Test fun recommendationUsesOnlyVisibleComparablePricesAndTheRequestedRideType() {
+        val preferences = RidePreferences(400, VehiclePreference.CAR, acRequired = true)
+        val pricierAc = ride("another-ac", "390", AirConditioning.YES)
+        assertEquals(RidePriceRank.LOWEST, ridePriceRank(a, listOf(a, b, pricierAc), preferences))
+        assertEquals(RidePriceRank.ONLY, ridePriceRank(a, listOf(a, b, pricierAc.copy(targetBounds = null)), preferences))
+        assertEquals(RidePriceRank.TIED, ridePriceRank(a, listOf(a, pricierAc.copy(fare = a.fare)), preferences))
+        assertEquals(RidePriceRank.UNVERIFIED, ridePriceRank(pricierAc, listOf(a, pricierAc), preferences))
+    }
+
+    @Test fun commonWhyQuestionsCanBeExplainedWithoutCallingTheBackend() {
+        assertTrue(asksWhyThisRide("Why did you suggest this ride?"))
+        assertTrue(asksWhyThisRide("Yeh gari kyun?"))
+        assertTrue(asksWhyThisRide("یہ گاڑی کیوں؟"))
+        assertFalse(asksWhyThisRide("Why is this ride so expensive?"))
+    }
+
     @Test fun changingBudgetOrAcDoesNotResetOtherPreferences() {
         val previous = RidePreferences(400, VehiclePreference.CAR, true)
         assertEquals(RidePreferences(400, VehiclePreference.CAR, false),
@@ -73,12 +99,44 @@ class AssistContextTest {
         val decision = AssistDecision(AssistIntent.COMPARE, rides = listOf(a.assistId, b.assistId))
         assertTrue(decision.grounded(context, "Compare these"))
         val hidden = context(screen.copy(options = listOf(a, b.copy(targetBounds = null))))
-        assertFalse(decision.grounded(hidden, "Compare these"))
+        assertTrue(decision.grounded(hidden, "Compare these"))
         val memory = AssistMemory(RidePreferences(400), listOf(a.assistId, b.assistId), GuidanceTarget.CURRENT_FARE)
-        assertEquals(listOf(a.assistId), memory.onScreen(hidden).recentRides)
+        assertEquals(listOf(a.assistId, b.assistId), memory.onScreen(hidden).recentRides)
         assertEquals(memory.preferences, memory.onScreen(hidden).preferences)
         assertFalse(AssistDecision(AssistIntent.BUDGET, budgetPkr = 999).grounded(context, "I have 400"))
         assertTrue(AssistDecision(AssistIntent.BUDGET, budgetPkr = 400).grounded(context, "میرے پاس ۴۰۰ روپے ہیں"))
+    }
+
+    @Test fun budgetListingConsidersAllObservedRidesRatherThanTheSelectedRide() {
+        val options = listOf(
+            ride("moto", "118", AirConditioning.NO).copy(vehicle = Vehicle.MOTORCYCLE),
+            ride("mini", "289", AirConditioning.NO),
+            ride("ride a/c", "347", AirConditioning.YES).copy(targetBounds = null),
+            ride("premium", "656", AirConditioning.UNKNOWN).copy(selected = true),
+        )
+        val screen = screen(options)
+        for (query in listOf("600 ka budget hai, options batao.",
+            "Which rides can I afford with 600 rupees?", "Mere paas chhe sau rupay hain, options batao.",
+            "چھ سو کا بجٹ ہے، سواریاں بتائیں")) {
+            val decision = requireNotNull(offlineDecision(query, AssistMemory()))
+            assertEquals(AssistIntent.OPTIONS, decision.intent)
+            assertEquals(600, decision.budgetPkr)
+            val preferences = RidePreferences().updated(decision)
+            assertEquals(listOf("moto", "mini", "ride a/c"), matchingRideOptions(screen, preferences).map { it.key })
+            assertEquals(listOf("mini", "ride a/c"),
+                matchingRideOptions(screen, preferences.copy(vehicle = VehiclePreference.NO_MOTORCYCLE)).map { it.key })
+            assertEquals(listOf("ride a/c"), matchingRideOptions(screen, preferences.copy(acRequired = true)).map { it.key })
+            assertTrue(matchingRideOptions(screen, preferences.copy(budgetPkr = 100)).isEmpty())
+        }
+        val explicitAc = requireNotNull(offlineDecision("600 mein AC wali gari mil jayegi?", AssistMemory()))
+        assertEquals(600, explicitAc.budgetPkr)
+        assertEquals(true, explicitAc.acRequired)
+        assertEquals("ride a/c", referencedFare("AC wali kitne ki hai?", screen)?.key)
+        assertNull(referencedFare("How much would I save by choosing Mini?", screen))
+        assertEquals(SpokenControl.REPEAT, spokenControl("Say that again."))
+        val miniSelected = screen(options.map { it.copy(selected = it.key == "mini") })
+        assertEquals(listOf("moto", "mini", "ride a/c"),
+            matchingRideOptions(miniSelected, RidePreferences(600)).map { it.key })
     }
 
     @Test fun screenVersionInputIgnoresCoordinatesButDetectsLiveChanges() {

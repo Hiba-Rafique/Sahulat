@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from main import create_app
 from providers import Provider, Router
-from schemas import AssistRequest, Decision, grounded, stated_budget
+from schemas import AssistRequest, Decision, grounded, stated_budget, validate_decision
 
 TOKEN = "test-only-authentication-token"
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
@@ -71,7 +71,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             if len(calls) == 1:
                 return httpx.Response(429, headers={"Retry-After": "90"}, json={"error": "limit"})
             if len(calls) == 2:
-                return success(req, target="FIND_DRIVERS")
+                return success(req, unknown_field=True)
             if len(calls) in (3, 4):
                 return httpx.Response(503, json={"error": {"message": "model overloaded"}})
             return success(req)
@@ -82,6 +82,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 5)
         self.assertIn("flash-next", calls[1])
         self.assertEqual(health["gemini"]["flash"], "cooldown")
+        self.assertEqual(health["gemini"]["flash-next"], "eligible")
         self.assertEqual(health["groq"]["openai/gpt-oss-20b"], "eligible")
 
     async def test_auth_and_provider_outage_open_circuit(self):
@@ -127,8 +128,11 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             if len(calls) == 2:
                 return success(req, budget_pkr=999)
             return success(req)
-        self.assertEqual((await self.route(transport))[0], "ok")
-        self.assertEqual(len(calls), 3)
+        status, result, health = await self.route(transport)
+        self.assertEqual(status, "ok")
+        self.assertEqual(result.budget_pkr, 400)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(set(health["gemini"].values()), {"eligible"})
 
     async def test_roman_urdu_budget_survives_an_omitted_model_field(self):
         data = question()
@@ -158,8 +162,9 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 stopped.set()
         start = time.monotonic()
-        status, _, _ = await self.route(transport, timeout=1, deadline=0.05)
+        status, _, health = await self.route(transport, timeout=1, deadline=0.05)
         self.assertEqual(status, "offline")
+        self.assertEqual(health["gemini"]["flash"], "eligible")
         self.assertTrue(stopped.is_set())
         self.assertLess(time.monotonic() - start, 0.5)
 
@@ -180,6 +185,24 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         self.assertTrue(stopped.is_set())
+
+    async def test_diagnostics_distinguish_a_provider_cooldown_from_a_model_cooldown(self):
+        def transport(req):
+            if "generativelanguage" in req.url.host:
+                return httpx.Response(503, json={"error": {"message": "service outage"}})
+            if json.loads(req.content)["model"] == GROQ.models[0]:
+                return httpx.Response(429)
+            return success(req, intent="WHY_RECOMMEND", budget_pkr=None)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            router = Router((GEMINI, GROQ), client)
+            outcome, result = await router.assist(AssistRequest.model_validate(question()))
+            self.assertEqual(outcome, "ok")
+            self.assertEqual(result.intent, "WHY_RECOMMEND")
+            details = await router.cooldown_details()
+            self.assertEqual(details["gemini"]["*"]["reason"], "outage")
+            self.assertEqual(details["groq"][GROQ.models[0]]["reason"], "quota")
+            self.assertNotIn(GROQ.models[1], details["groq"])
 
     async def test_cooldown_honored_then_recovers(self):
         calls = []
@@ -226,11 +249,57 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(client.post("/assist", headers=HEADERS, json=question()).status_code, 200)
             self.assertEqual(client.post("/assist", headers=HEADERS, json=question()).status_code, 429)
 
+    def test_guest_route_is_opt_in_and_limited(self):
+        router = Router((), None)
+        with TestClient(create_app(router, token=TOKEN, guest_help=False)) as client:
+            self.assertEqual(client.post("/guest/assist", json=question()).status_code, 404)
+        with TestClient(create_app(router, token=TOKEN, guest_help=True)) as client:
+            self.assertEqual(client.post("/assist", json=question()).status_code, 401)
+            private = question()
+            private["query"] = "My phone number is 0300 1234567"
+            self.assertEqual(client.post("/guest/assist", json=private).json()["outcome"], "private")
+            for _ in range(4):
+                result = client.post("/guest/assist", json=question())
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()["outcome"], "offline")
+            self.assertEqual(client.post("/guest/assist", json=question(),
+                                         headers={"X-Forwarded-For": "192.0.2.50"}).status_code, 429)
+
     def test_hidden_ride_and_unavailable_control_are_not_grounded(self):
         payload = question()
         payload["context"]["rides"] = [
             {"id": "r12345678", "vehicle": "CAR", "ac": "YES", "fare": None, "visible": False, "selected": False}
         ]
         current = AssistRequest.model_validate(payload)
-        self.assertFalse(grounded(Decision(**decision(rides=["r12345678"])), current))
+        self.assertTrue(grounded(Decision(**decision(rides=["r12345678"])), current))
         self.assertFalse(grounded(Decision(**decision(target="AUTO_ACCEPT")), current))
+
+    def test_exact_reported_budget_query_repairs_a_selected_ride_reply(self):
+        for query in ("600 ka budget hai, options batao.", "Which rides can I afford with 600 rupees?",
+                      "Mere paas chhe sau rupay hain, options batao.", "چھ سو کا بجٹ ہے، سواریاں بتائیں"):
+            with self.subTest(query=query):
+                payload = question()
+                payload["query"] = query
+                incoming = AssistRequest.model_validate(payload)
+                bad = Decision(**decision(intent="BUDGET", target="FIND_DRIVERS", budget_pkr=60,
+                                          rides=["r12345678"]))
+                repaired, fields = validate_decision(bad, incoming)
+                self.assertEqual(repaired.intent, "OPTIONS")
+                self.assertEqual(repaired.budget_pkr, 600)
+                self.assertIsNone(repaired.target)
+                self.assertEqual(repaired.rides, [])
+                self.assertTrue(grounded(repaired, incoming))
+                self.assertIn("target", fields)
+
+    def test_option_response_handles_more_than_two_observed_rides(self):
+        payload = question()
+        options = ["r11111111", "r22222222", "r33333333"]
+        payload["context"]["rides"] = [
+            {"id": ride, "vehicle": "CAR", "ac": "UNKNOWN", "fare": None,
+             "visible": index != 2, "selected": False}
+            for index, ride in enumerate(options)
+        ]
+        incoming = AssistRequest.model_validate(payload)
+        self.assertTrue(grounded(Decision(**decision(intent="OPTIONS", rides=options)), incoming))
+        minimal = Decision.model_validate({"intent": "CONTEXT_HELP"})
+        self.assertTrue(grounded(minimal, incoming))

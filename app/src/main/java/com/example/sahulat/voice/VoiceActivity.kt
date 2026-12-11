@@ -5,15 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
 import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import android.view.Gravity
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -77,12 +77,18 @@ class VoiceActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val microphoneDialog = intent.getBooleanExtra(MIC_DIALOG, false)
+        if (microphoneDialog) setTheme(R.style.Theme_Sahulat_Microphone)
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        if (microphoneDialog) {
+            window.setGravity(Gravity.BOTTOM)
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, (resources.displayMetrics.density * 330).toInt())
+        } else enableEdgeToEdge()
         assistSettings = AssistSettings(this)
         language = VoicePreferences(this).language
         val settingsOnly = intent.getBooleanExtra(OPEN_ONLINE_SETTINGS, false)
         textMode = intent.getBooleanExtra(OPEN_TEXT, false)
+        question = intent.getStringExtra(OPEN_DRAFT).orEmpty().take(240)
         startOnResume = savedInstanceState == null && receiver != null && !textMode && !settingsOnly
         setContent {
             SahulatTheme {
@@ -93,7 +99,7 @@ class VoiceActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         val title = when {
-                            settingsOnly -> R.string.ai_settings
+                            settingsOnly -> R.string.ai_consent_title
                             textMode || reviewing -> R.string.ai_ask
                             else -> R.string.voice_input
                         }
@@ -101,53 +107,48 @@ class VoiceActivity : ComponentActivity() {
                         if (settingsOnly) {
                             OnlineSettings(assistSettings, ::finish)
                         } else if (textMode || reviewing) {
+                            val restricted = question.isNotBlank() && assistSettings.connection() != null &&
+                                localIntent(question) == VoiceIntent.Unknown && !mayShareQuery(question)
+                            val actionSize = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             OutlinedTextField(question, { question = it.take(240) },
                                 label = { Text(stringResource(R.string.ai_question)) },
+                                minLines = 2,
                                 modifier = Modifier.fillMaxWidth())
-                            if (reviewing) {
-                                Text(stringResource(R.string.ai_review))
-                                Button(onClick = { deliver(true) }, enabled = mayShareQuery(question),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                                    Text(stringResource(R.string.ai_send))
-                                }
-                                if (question.isNotBlank() && !mayShareQuery(question)) {
-                                    Text(stringResource(R.string.ai_private))
-                                }
-                            }
-                            OutlinedButton(onClick = { if (reviewing) deliver(false) else submit(question) },
-                                enabled = question.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                                Text(stringResource(if (reviewing) R.string.ai_local else R.string.ai_ask))
+                            if (restricted) Text(stringResource(R.string.ai_private))
+                            Button(onClick = { submitQuestion() }, enabled = question.isNotBlank(),
+                                modifier = actionSize) {
+                                Text(stringResource(if (restricted) R.string.ai_local else R.string.ai_ask))
                             }
                         } else {
-                        Text(
-                            stringResource(stage), style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        )
-                        Text(stringResource(R.string.voice_provider_notice), style = MaterialTheme.typography.bodyMedium)
-                        val busy = stage == R.string.voice_processing
-                        Button(
-                            onClick = {
-                                if (stage == R.string.voice_listening) {
-                                    stage = R.string.voice_processing
-                                    recognizer?.stopListening()
-                                } else begin()
-                            },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        ) {
-                            Text(stringResource(if (stage == R.string.voice_listening) R.string.voice_done_speaking
-                                else R.string.voice_tap_speak))
+                            Text(
+                                stringResource(stage), style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                            Text(stringResource(R.string.voice_provider_notice), style = MaterialTheme.typography.bodyMedium)
+                            Button(
+                                onClick = {
+                                    if (stage == R.string.voice_listening) {
+                                        stage = R.string.voice_processing
+                                        recognizer?.stopListening()
+                                    } else begin()
+                                },
+                                enabled = stage != R.string.voice_processing,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            ) {
+                                Text(stringResource(if (stage == R.string.voice_listening) R.string.voice_done_speaking
+                                    else R.string.voice_tap_speak))
+                            }
+                            if (receiver != null) OutlinedButton(onClick = {
+                                disposeRecognizer()
+                                textMode = true
+                            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text(stringResource(R.string.ai_type))
+                            }
                         }
-                        if (receiver != null) OutlinedButton(onClick = {
-                            disposeRecognizer()
-                            textMode = true
-                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text(stringResource(R.string.ai_type))
-                        }
-                        }
-                        OutlinedButton(onClick = ::finish, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text(stringResource(R.string.assistant_close))
+                        if (!settingsOnly) {
+                            OutlinedButton(onClick = ::finish, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text(stringResource(R.string.assistant_close))
+                            }
                         }
                     }
                 }
@@ -236,16 +237,7 @@ class VoiceActivity : ComponentActivity() {
                     }
                 }
             })
-            service.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                if (Build.VERSION.SDK_INT >= 34) {
-                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
-                    putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
-                        arrayListOf(language.tag, VoiceLanguage.entries.first { it != language }.tag))
-                }
-            })
+            service.startListening(recognizerRequest(language))
             handler.postDelayed(timeout, 15_000L)
         } catch (_: RuntimeException) {
             fail(R.string.voice_failed)
@@ -254,11 +246,18 @@ class VoiceActivity : ComponentActivity() {
 
     private fun submit(text: String) {
         question = text.trim().take(240)
-        if (localIntent(question) == VoiceIntent.Unknown && assistSettings.connection() != null) {
+        if (localIntent(question) == VoiceIntent.Unknown && assistSettings.connection() != null &&
+            !mayShareQuery(question)) {
             reviewing = true
         } else {
-            deliver(false)
+            submitQuestion()
         }
+    }
+
+    private fun submitQuestion() {
+        val online = assistSettings.connection() != null && localIntent(question) == VoiceIntent.Unknown &&
+            mayShareQuery(question)
+        deliver(online)
     }
 
     private fun deliver(share: Boolean) {
@@ -296,5 +295,7 @@ class VoiceActivity : ComponentActivity() {
         internal const val RESULT_SHARE = "voice_share"
         internal const val OPEN_TEXT = "voice_open_text"
         internal const val OPEN_ONLINE_SETTINGS = "voice_online_settings"
+        internal const val OPEN_DRAFT = "voice_open_draft"
+        internal const val MIC_DIALOG = "voice_mic_dialog"
     }
 }
