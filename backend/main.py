@@ -140,14 +140,14 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
                     task.cancel()
             await asyncio.gather(processing, connection, return_exceptions=True)
 
-    def claim_guest_slot(source):
+    def claim_guest_slot(source, contextual):
         now = time.monotonic()
         recent = app.state.guest_recent
         while recent and recent[0][0] <= now - 86_400:
             recent.popleft()
         if len(recent) >= 40 or sum(
             entry == source and timestamp > now - 600 for timestamp, entry in recent
-        ) >= 4:
+        ) >= (8 if contextual else 4):
             raise HTTPException(429, "Guest help limit", headers={"Retry-After": "600"})
         recent.append((now, source))
 
@@ -178,17 +178,19 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
             except ValidationError:
                 raise HTTPException(422, "Invalid request") from None
 
+            version = request.headers.get("X-Sahulat-Conversation")
             if PRIVATE_QUERY.search(question.query):
                 outcome, decision = "private", None
             else:
                 if guest:
-                    claim_guest_slot(request.client.host if request.client else "")
+                    claim_guest_slot(request.client.host if request.client else "",
+                                     version == "3" and question.memory.journey is not None)
 
                 outcome, decision = await while_connected(request, app.state.router.assist(question))
-            conversation = request.headers.get("X-Sahulat-Conversation") == "2"
+            conversation = version in {"2", "3"}
             payload = {"request_id": question.request_id, "session_id": question.session_id,
                     "screen_version": question.screen_version, "outcome": outcome,
-                    "decision": response_decision(decision, conversation)}
+                    "decision": response_decision(decision, conversation, version == "3")}
             if (conversation and question.language == "ur-PK" and request.headers.get("X-Sahulat-Urdu-Voice") == "1"
                     and decision and decision.answer and decision.intent in {"ANSWER", "EXPLAIN", "CONTEXT_HELP"}):
                 ticket = app.state.urdu_voice.issue(decision.answer, guest=guest)
@@ -199,12 +201,12 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
     return app
 
 
-def response_decision(decision, conversation):
+def response_decision(decision, conversation, contextual=False):
     if decision is None:
         return None
     if conversation:
-        return decision.model_dump(mode="json")
-    data = decision.model_dump(mode="json", exclude={"answer", "pause_guidance", "consider_without_ac"})
+        return decision.model_dump(mode="json", exclude=set() if contextual else {"journey"})
+    data = decision.model_dump(mode="json", exclude={"answer", "pause_guidance", "consider_without_ac", "journey"})
     if data["intent"] in {"ANSWER", "PREFERENCES"}:
         data["intent"] = "UNAVAILABLE"
     return data

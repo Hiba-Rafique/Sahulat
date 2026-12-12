@@ -6,9 +6,9 @@ The current Android build requests the conversational format with the `X-Sahulat
 
 ## Optional Urdu voice
 
-To offer Aoede, set `SAHULAT_URDU_TTS=true` on the backend with the existing `GEMINI_API_KEY`. Use a Gemini free-tier project to test without paid usage. With Online help enabled, Aoede is the default for Urdu and predominantly Urdu speech, including local guidance and warnings. Android Urdu reads private route details and handles cloud failures. English keeps its Android voice.
+To offer Aoede, set `SAHULAT_URDU_TTS=true` on the backend with the existing `GEMINI_API_KEY`. Use a Gemini free-tier project to test without paid usage. Aoede is the default for Urdu and predominantly Urdu speech, including local guidance with Online help turned off. Users can turn off the online voice in Voice settings. Android Urdu handles missing or slow cloud speech. English keeps its Android voice.
 
-The phone sends only the text to speak, without accessibility trees, route addresses, or the original conversation. It splits long replies into short parts and starts playing as soon as the first part is ready. Common instructions and replay audio stay in a bounded in-memory cache on the phone.
+The phone sends only the text to speak. For route addresses it substitutes a reference to the location on screen. It splits long replies into short parts and starts playing as soon as the first part is ready. Replay audio stays in memory, while a bounded device cache keeps common non-sensitive instructions available offline.
 
 ## Run locally on Windows
 
@@ -100,8 +100,10 @@ The default provider order is now `groq,gemini`. On Render, set `GROQ_MODELS=ope
 
 For budget lists, the backend interprets intent and checks optional references. Sahulat performs the arithmetic against the observed fare rows. It highlights only current selectable bounds. The Android pilot interprets bare amounts as PKR when a known fare node has no explicit currency anywhere on that screen. It keeps speech and text local when the private-detail check blocks online sharing.
 
+The Android client keeps trip context in memory for the current guidance session. Conversation version 3 shares up to six structured turns with the scoped screen context and ride preferences. The same request goes to each fallback model. The history payload omits earlier transcripts, locally recorded destination names, route addresses and view bounds. The phone resolves visual targets, calculates fare differences from the current screen and keeps hypothetical changes separate from saved preferences. Ending guidance clears the trip state.
+
 ### Enable online help for fresh installs
 
 Deploy this backend update, then add `SAHULAT_PUBLIC_HELP=true` in Render’s **Environment** settings. A fresh app install uses Sahulat’s hosted guest endpoint after the user chooses **Yes, use online help**. It requires neither a code nor ADB provisioning. The original private route remains available to configured developer devices.
 
-Guest access is a limited demo mode. It accepts the same validated Sahulat requests and has a limit of four AI questions per source address per ten minutes and 40 guest AI questions per server process per 24 hours. Existing concurrency and request limits also apply. The in-memory limits reset when the service restarts. Configure provider-side quotas or spending controls before enabling guest help. For general public distribution, use shared quotas that survive restarts and per-install attestation or individual authentication.
+Guest access is a limited demo mode. The per-source limit over ten minutes is eight AI questions for contextual requests and four for older clients. The service still allows 40 guest AI questions per process per 24 hours. Existing concurrency and request limits also apply. The in-memory limits reset when the service restarts. Configure provider-side quotas or spending controls before enabling guest help. For general public distribution, use shared quotas that survive restarts and per-install attestation or individual authentication.

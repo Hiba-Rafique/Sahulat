@@ -50,7 +50,89 @@ def success(request, **updates):
     return httpx.Response(200, json={"choices": [{"message": {"content": payload}}]})
 
 
+def contextual_question():
+    data = question()
+    data["memory"].update(budget_pkr=600, journey={
+        "active": True, "destination": "UNIVERSITY", "destination_confirmed": False,
+        "destination_observed": True, "budget_flexible": True, "preferences": ["COOL"],
+        "recommendation": None, "ride_choice": None, "pending": "RIDE",
+        "history": [{"kind": "PREFERENCE", "intent": "PREFERENCES", "screen": "HOME", "rides": [], "control": None}],
+    })
+    return data
+
+
 class RouterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_contextual_followup_passes_the_same_history_to_both_providers(self):
+        data = contextual_question()
+        data["language"] = "ur-PK"
+        data["query"] = "اگر میں ۱۰۰ اور لگا لوں؟"
+        seen = []
+
+        def transport(req):
+            body = json.loads(req.content)
+            if "generativelanguage" in req.url.host:
+                context = json.loads(body["contents"][0]["parts"][0]["text"])
+                seen.append(context)
+                return httpx.Response(403)
+            context = json.loads(body["messages"][1]["content"])
+            seen.append(context)
+            nested = body["response_format"]["json_schema"]["schema"]["$defs"]["JourneyUpdate"]
+            self.assertEqual(set(nested["required"]), set(nested["properties"]))
+            return success(req, budget_pkr=100, ac_required=None, vehicle=None, goal=None,
+                           journey={"kind": "QUESTION", "budget_delta": 100, "hypothetical": True})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            status, result = await Router((GEMINI, GROQ), client).assist(AssistRequest.model_validate(data))
+        self.assertEqual(status, "ok")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0]["memory"]["journey"]["history"], data["memory"]["journey"]["history"])
+        self.assertEqual(seen[0]["memory"]["journey"]["destination"], "UNIVERSITY")
+        self.assertNotIn("session_id", seen[0])
+        self.assertEqual(result.journey.budget_delta, 100)
+        self.assertTrue(result.journey.hypothetical)
+        self.assertIsNone(result.budget_pkr)
+
+    def test_inferred_comfort_cannot_reclassify_a_trip_as_ac_required(self):
+        data = contextual_question()
+        data["query"] = "The heat is getting to me."
+        output, _ = validate_decision(Decision.model_validate(decision(
+            goal="AC_CAR", budget_pkr=None, vehicle="CAR", journey={"kind": "PREFERENCE", "preferences": ["COOL"]},
+        )), AssistRequest.model_validate(data))
+        self.assertEqual(output.journey.preferences, ["COOL"])
+        self.assertEqual(output.goal, "BOOK")
+        self.assertIsNone(output.ac_required)
+        self.assertIsNone(output.vehicle)
+
+    def test_relative_what_if_repairs_a_model_that_mistakes_it_for_a_new_limit(self):
+        data = contextual_question()
+        data.update(language="ur-PK", query="اگر میں اپنے بجٹ میں ۱۰۰ روپے اور رکھوں تو؟")
+        request = AssistRequest.model_validate(data)
+        output, _ = validate_decision(Decision(intent="EXPLAIN", target="CURRENT_FARE", budget_pkr=100, journey={
+            "kind": "PREFERENCE", "budget_delta": 100, "hypothetical": False,
+        }), request)
+        self.assertEqual(output.intent, "RECOMMEND")
+        self.assertIsNone(output.budget_pkr)
+        self.assertIsNone(output.target)
+        self.assertEqual(output.journey.budget_delta, 100)
+        self.assertTrue(output.journey.hypothetical)
+        self.assertTrue(grounded(output, request))
+        data["query"] = "میرا بجٹ ۶۰۰ روپے ہے اور اے سی بھی چاہیے۔"
+        absolute, _ = validate_decision(Decision(intent="PREFERENCES", budget_pkr=600, ac_required=True,
+                                                journey={"kind": "PREFERENCE"}), AssistRequest.model_validate(data))
+        self.assertEqual(absolute.budget_pkr, 600)
+        self.assertIsNone(absolute.journey.budget_delta)
+
+    def test_ambiguous_or_unseen_ride_choice_cannot_change_user_selection(self):
+        data = contextual_question()
+        data["query"] = "I'll take that one"
+        output, _ = validate_decision(Decision(intent="CHOICE", rides=["r1234abcd"], journey={
+            "kind": "CHOICE", "action": "SELECT_RIDE",
+        }), AssistRequest.model_validate(data))
+        self.assertEqual(output.intent, "CLARIFY")
+        self.assertEqual(output.clarification, "REFERENCE")
+        self.assertEqual(output.journey.action, "NONE")
+
     async def test_urdu_voice_uses_aoede_on_both_models_and_records_the_provider_outcome(self):
         calls = []
         wav = b"RIFF" + b"\0" * 4 + b"WAVE" + b"\0" * 45
@@ -395,6 +477,10 @@ class EndpointTests(unittest.TestCase):
                               headers=HEADERS | {"X-Sahulat-Conversation": "2"}).json()["decision"]
             self.assertEqual(new["intent"], "ANSWER")
             self.assertEqual(new["answer"], "A driver can decline a fare offer.")
+            self.assertNotIn("journey", new)
+            contextual = client.post("/assist", json=contextual_question(),
+                                     headers=HEADERS | {"X-Sahulat-Conversation": "3"}).json()["decision"]
+            self.assertIn("journey", contextual)
 
     def test_auth_schema_limits_privacy_and_offline(self):
         router = Router((), None)

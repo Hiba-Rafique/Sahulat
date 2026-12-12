@@ -60,6 +60,15 @@ BUDGET_CONTEXT = re.compile(
 )
 RUPEES = re.compile(r"\b(?:pkr|rs|rupees?|rup[ae]y[e]?)\b|روپے|روپیہ", re.IGNORECASE)
 BUDGET_WORD = re.compile(r"\bbudget\b|بجٹ", re.IGNORECASE)
+HYPOTHETICAL = re.compile(r"\b(?:if|suppose|imagine|agar)\b|اگر|فرض کریں", re.IGNORECASE)
+RELATIVE_UP = re.compile(
+    r"\b(?:add|increase|raise|extra|barha\w*)\b|مزید|بڑھا"
+    r"|\d\s*(?:rupees?|rupaye?|روپے)?\s*(?:more\b|aur(?=\s*(?:rakh|daal|barha|[.?!]|$))"
+    r"|اور(?=\s*(?:رکھ|ڈال|بڑھا|اضاف|زیادہ|[۔؟!?]|$)))",
+    re.IGNORECASE,
+)
+RELATIVE_DOWN = re.compile(r"\b(?:lower|decrease|less|reduce|kam)\b|کم|گھٹا", re.IGNORECASE)
+ABSOLUTE_BUDGET = re.compile(r"\b(?:to|at|up to|under|within)\s+\d|\d\s*(?:تک|سے کم|se kam)", re.IGNORECASE)
 RIDE_LIMIT = re.compile(
     r"(?:under|within|se kam|mein|میں|سے کم).{0,28}(?:ride|car|gari|sawari|سواری|گاڑی)"
     r"|(?:ride|car|gari|sawari|سواری|گاڑی).{0,28}(?:under|within|se kam|سے کم)", re.IGNORECASE,
@@ -123,8 +132,61 @@ def stated_budget(query):
     return amount if 1 <= amount <= 1_000_000 else None
 
 
+def relative_budget(request):
+    if request.memory.journey is None or not BUDGET_WORD.search(request.query) or ABSOLUTE_BUDGET.search(request.query):
+        return None
+    amounts = query_amounts(request.query)
+    up, down = bool(RELATIVE_UP.search(request.query)), bool(RELATIVE_DOWN.search(request.query))
+    if len(amounts) != 1 or up == down:
+        return None
+    return amounts[0] if up else -amounts[0]
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+TurnKind = Literal["GOAL", "PREFERENCE", "QUESTION", "CHOICE", "CONTROL"]
+Intent = Literal["ANSWER", "PREFERENCES", "GUIDE", "RECOMMEND", "OPTIONS", "CONTEXT_HELP", "COMPARE",
+                 "SAVINGS", "BUDGET", "EXPLAIN", "FARE", "PAYMENT", "REVIEW", "COMFORT", "PRICE_REASON",
+                 "WHY_RECOMMEND", "CHOICE", "CLARIFY", "UNAVAILABLE", "UNRELATED", "AC_LOOKUP"]
+JourneyAction = Literal["NONE", "START", "CONTINUE", "ABANDON", "SELECT_RIDE", "REJECT_RIDE"]
+DestinationKind = Literal["HOME", "WORK", "UNIVERSITY", "HOSPITAL", "OTHER"]
+Preference = Literal["LOW_PRICE", "COOL", "COMFORT", "FAST_PICKUP"]
+
+
+class JourneyTurn(StrictModel):
+    kind: TurnKind
+    intent: Intent
+    screen: Literal["HOME", "ROUTE_SELECTION", "FARE_SELECTION", "RIDE_OPTIONS", "UNKNOWN"]
+    rides: Annotated[list[RideId], Field(max_length=2)]
+    control: Control | None
+
+
+class JourneyMemory(StrictModel):
+    active: bool
+    destination: DestinationKind | None
+    destination_confirmed: bool
+    destination_observed: bool
+    budget_flexible: bool
+    preferences: Annotated[list[Preference], Field(max_length=4)]
+    recommendation: RideId | None
+    ride_choice: RideId | None
+    rejected_ride: RideId | None = None
+    pending: Literal["NONE", "DESTINATION", "RIDE", "REVIEW"]
+    history: Annotated[list[JourneyTurn], Field(max_length=6)]
+
+
+class JourneyUpdate(StrictModel):
+    kind: TurnKind
+    action: JourneyAction = "NONE"
+    destination: DestinationKind | None = None
+    confirm_destination: bool = False
+    preferences: Annotated[list[Preference], Field(max_length=4)] = Field(default_factory=list)
+    remove_preferences: Annotated[list[Preference], Field(max_length=4)] = Field(default_factory=list)
+    budget_flexible: bool | None = None
+    budget_delta: Annotated[int, Field(ge=-1_000_000, le=1_000_000)] | None = None
+    hypothetical: bool = False
 
 
 class Fare(StrictModel):
@@ -153,6 +215,7 @@ class Memory(StrictModel):
     recent_control: Control | None
     clarification: Literal["NONE", "BUDGET", "VEHICLE", "AC", "REFERENCE"]
     previous_answer: Annotated[str, StringConstraints(max_length=480)] | None = None
+    journey: JourneyMemory | None = None
 
 
 class Screen(StrictModel):
@@ -180,9 +243,7 @@ class AssistRequest(StrictModel):
 
 
 class Decision(StrictModel):
-    intent: Literal["ANSWER", "PREFERENCES", "GUIDE", "RECOMMEND", "OPTIONS", "CONTEXT_HELP", "COMPARE", "SAVINGS", "BUDGET", "EXPLAIN", "FARE",
-                    "PAYMENT", "REVIEW", "COMFORT", "PRICE_REASON", "WHY_RECOMMEND", "CHOICE",
-                    "CLARIFY", "UNAVAILABLE", "UNRELATED"] = "ANSWER"
+    intent: Intent = "ANSWER"
     goal: Goal | None = None
     budget_pkr: Budget | None = None
     clear_budget: bool = False
@@ -195,6 +256,7 @@ class Decision(StrictModel):
     answer: Annotated[str, StringConstraints(strip_whitespace=True, max_length=480)] | None = None
     pause_guidance: bool = False
     consider_without_ac: bool = False
+    journey: JourneyUpdate | None = None
 
     @field_validator("target", mode="before")
     @classmethod
@@ -213,6 +275,9 @@ def grounded(decision: Decision, request: AssistRequest) -> bool:
     context = request.context
     rides = {ride.id for ride in context.rides}
     digits = set(query_amounts(request.query))
+    journey = decision.journey
+    contextual_preference = bool(journey and (journey.preferences or journey.remove_preferences
+                                             or journey.budget_delta is not None or journey.confirm_destination))
     return (
         (decision.target is None or decision.target in context.controls)
         and set(decision.rides) <= rides and len(set(decision.rides)) == len(decision.rides)
@@ -220,7 +285,8 @@ def grounded(decision: Decision, request: AssistRequest) -> bool:
         and (decision.intent != "EXPLAIN" or decision.target is not None or decision.answer is not None)
         and (decision.intent != "ANSWER" or decision.answer is not None)
         and (decision.intent != "PREFERENCES" or decision.answer is not None or decision.budget_pkr is not None
-             or decision.clear_budget or decision.vehicle is not None or decision.ac_required is not None)
+             or decision.clear_budget or decision.vehicle is not None or decision.ac_required is not None
+             or contextual_preference)
         and (decision.intent != "CLARIFY" or decision.clarification != "NONE")
         and not (decision.clear_budget and decision.budget_pkr is not None)
     )
@@ -228,14 +294,55 @@ def grounded(decision: Decision, request: AssistRequest) -> bool:
 
 def validate_decision(decision: Decision, request: AssistRequest):
     context = request.context
-    budget = stated_budget(request.query)
+    spoken_delta = relative_budget(request)
+    budget = stated_budget(request.query) if spoken_delta is None else None
     ride_ids = {ride.id for ride in context.rides}
     changes = {}
+    journey = decision.journey
+    hypothetical = request.memory.journey is not None and HYPOTHETICAL.search(request.query) is not None
+    if spoken_delta is not None and decision.intent in {
+        "ANSWER", "PREFERENCES", "BUDGET", "CLARIFY", "OPTIONS", "RECOMMEND", "EXPLAIN",
+    }:
+        journey = (journey or JourneyUpdate(kind="QUESTION" if hypothetical else "PREFERENCE")).model_copy(
+            update={"budget_delta": spoken_delta, "hypothetical": hypothetical or bool(journey and journey.hypothetical)}
+        )
+        changes.update(intent="RECOMMEND", clarification="NONE", target=None)
+    elif hypothetical:
+        journey = (journey or JourneyUpdate(kind="QUESTION")).model_copy(update={"hypothetical": True})
+    delta = journey.budget_delta if journey is not None else None
+    if journey is not None:
+        if journey.hypothetical:
+            changes.update(goal=None, pause_guidance=False)
+        elif journey.kind == "GOAL" and journey.action == "NONE" and (
+            journey.destination is not None or decision.goal is not None and decision.intent in {"GUIDE", "RECOMMEND"}
+        ):
+            journey = journey.model_copy(update={"action": "START"})
+        if delta is not None and (not delta or abs(delta) not in query_amounts(request.query)
+                                  or request.memory.budget_pkr is None
+                                  or not 1 <= request.memory.budget_pkr + delta <= 1_000_000):
+            journey = journey.model_copy(update={"budget_delta": None})
+            changes.update(intent="CLARIFY", clarification="BUDGET", answer=None)
+        if delta is not None:
+            changes.update(budget_pkr=None, clear_budget=False)
+        if journey.action in {"SELECT_RIDE", "REJECT_RIDE"}:
+            if journey.hypothetical:
+                journey = journey.model_copy(update={"action": "NONE"})
+            elif len(decision.rides) > 1 or any(ride not in ride_ids for ride in decision.rides):
+                journey = journey.model_copy(update={"action": "NONE"})
+                changes.update(intent="CLARIFY", clarification="REFERENCE", answer=None)
+            else:
+                changes["intent"] = "CHOICE"
+        elif not journey.hypothetical and (
+            journey.action in {"CONTINUE", "ABANDON"} or journey.action == "START" and
+            context.screen in {"HOME", "ROUTE_SELECTION"}
+        ):
+            changes.update(intent="GUIDE", clarification="NONE")
+        changes["journey"] = journey
     if decision.answer is not None:
         answer = None if decision.intent in {"GUIDE", "FARE", "SAVINGS", "BUDGET", "PAYMENT"} else (
             checked_explanation(decision.answer, request.language)
         )
-        if answer != decision.answer:
+        if answer != decision.answer and "answer" not in changes:
             changes["answer"] = answer
     available_rides = list(dict.fromkeys(ride for ride in decision.rides if ride in ride_ids))
     if available_rides != decision.rides:
@@ -255,7 +362,7 @@ def validate_decision(decision: Decision, request: AssistRequest):
         changes["ac_required"] = None
     if decision.clear_budget and not BUDGET_CLEAR.search(request.query):
         changes["clear_budget"] = False
-    if budget is not None and decision.intent in {
+    if budget is not None and delta is None and decision.intent in {
         "PREFERENCES", "RECOMMEND", "OPTIONS", "BUDGET", "GUIDE", "CLARIFY", "CONTEXT_HELP",
     }:
         if decision.budget_pkr != budget or decision.clear_budget:
@@ -265,7 +372,9 @@ def validate_decision(decision: Decision, request: AssistRequest):
     if changes.get("intent", decision.intent) == "EXPLAIN" and changes.get("target", decision.target) is None:
         target = next((value for value in (context.focused, request.memory.recent_control)
                        if value is not None and value in context.controls), None)
-        if changes.get("answer", decision.answer) is not None:
+        if request.memory.journey is not None and target is not None:
+            changes["target"] = target
+        elif changes.get("answer", decision.answer) is not None:
             changes.update(intent="ANSWER", clarification="NONE")
         elif decision.answer is not None and available_rides:
             changes.update(intent="PRICE_REASON", clarification="NONE")
@@ -273,18 +382,27 @@ def validate_decision(decision: Decision, request: AssistRequest):
             changes["target"] = target
         else:
             changes.update(intent="CONTEXT_HELP", clarification="NONE")
-    if changes.get("intent", decision.intent) == "CLARIFY" and decision.clarification == "NONE":
+    if journey is not None and decision.goal == "AC_CAR" and changes.get("ac_required", decision.ac_required) is not True:
+        changes["goal"] = "BOOK"
+    if changes.get("intent", decision.intent) == "CLARIFY" and changes.get("clarification", decision.clarification) == "NONE":
         changes["intent"] = "ANSWER" if changes.get("answer", decision.answer) else "CONTEXT_HELP"
     return decision.model_copy(update=changes), sorted(changes)
 
 
-def provider_schema():
+def provider_schema(contextual=False):
     schema = Decision.model_json_schema()
-    schema["required"] = list(schema["properties"])
+    if not contextual:
+        schema["properties"].pop("journey")
+        schema.get("$defs", {}).pop("JourneyUpdate", None)
     # Use the portable subset shared by both providers. Pydantic checks the full constraints.
     def clean(value):
         if isinstance(value, dict):
-            return {key: clean(item) for key, item in value.items()
-                    if key not in {"title", "pattern", "minimum", "maximum", "maxItems", "maxLength", "default"}}
+            result = {key: clean(item) for key, item in value.items()
+                      if key not in {"title", "pattern", "minimum", "maximum", "maxItems", "maxLength", "default"}}
+            if "properties" in result:
+                result["required"] = list(result["properties"])
+            if result.get("$defs") == {}:
+                del result["$defs"]
+            return result
         return [clean(item) for item in value] if isinstance(value, list) else value
     return clean(schema)
