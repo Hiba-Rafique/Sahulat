@@ -2,10 +2,12 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import os
 import re
 import secrets
 import time
+from collections import deque
 
 import httpx
 
@@ -13,8 +15,9 @@ from schemas import PRIVATE_QUERY, safe_explanation
 
 MAX_WAV_BYTES = 768_000
 TICKET_TTL = 25
-MODEL = "gemini-3.8-flash-lite-tts"
+MODELS = ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
 VOICE = "Aoede"
+LOG = logging.getLogger("uvicorn.error")
 
 
 class UrduVoice:
@@ -22,6 +25,17 @@ class UrduVoice:
         self.synthesize = synthesize
         self.tickets = {}
         self.capacity = asyncio.Semaphore(4)
+        self.attempts = deque(maxlen=4)
+
+    def record(self, model, outcome, started, status=None):
+        entry = {"model": model, "outcome": outcome, "elapsed_ms": round((time.monotonic() - started) * 1000)}
+        if status is not None:
+            entry["http"] = status
+        self.attempts.append(entry)
+        LOG.info("urdu_voice model=%s outcome=%s http=%s elapsed_ms=%d", model, outcome, status, entry["elapsed_ms"])
+
+    def diagnostics(self):
+        return {"enabled": self.synthesize is not None, "recent_attempts": list(self.attempts)}
 
     def issue(self, answer, *, guest):
         if self.synthesize is None or len(answer) > 260 or not safe_explanation(answer, "ur-PK"):
@@ -61,10 +75,12 @@ def configured_voice(client):
     if os.getenv("SAHULAT_URDU_TTS", "").lower() != "true" or not key:
         return UrduVoice()
 
-    async def synthesize(text):
+    voice = UrduVoice()
+
+    async def attempt(text, model):
         spoken = re.sub(r"\bA\s*[/.-]?\s*C\b", "اے سی", text, flags=re.IGNORECASE)
         payload = {
-            "model": MODEL, "store": False,
+            "model": model, "store": False,
             "input": [{"type": "user_input", "content": [{
                 "type": "text", "text": spoken, "annotations": [{
                     "type": "speech_metadata", "style": "Warm, everyday Pakistani Urdu with natural short pauses",
@@ -91,4 +107,31 @@ def configured_voice(client):
                         return wav
         return None
 
-    return UrduVoice(synthesize)
+    async def synthesize(text):
+        for model in MODELS:
+            started = time.monotonic()
+            try:
+                audio = await attempt(text, model)
+            except asyncio.CancelledError:
+                voice.record(model, "cancelled_or_timed_out", started)
+                raise
+            except httpx.HTTPStatusError as error:
+                status = error.response.status_code
+                voice.record(model, "rejected", started, status)
+                if status not in {404, 429, 500, 502, 503, 504}:
+                    return None
+                continue
+            except httpx.TransportError:
+                voice.record(model, "transport_error", started)
+                continue
+            except (KeyError, ValueError, TypeError, binascii.Error):
+                voice.record(model, "invalid_audio_response", started)
+                continue
+            if audio is not None:
+                voice.record(model, "ok", started)
+                return audio
+            voice.record(model, "missing_audio", started)
+        return None
+
+    voice.synthesize = synthesize
+    return voice

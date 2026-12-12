@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -9,7 +11,7 @@ from fastapi.testclient import TestClient
 from main import create_app
 from providers import Provider, Router
 from schemas import AssistRequest, Decision, grounded, stated_budget, validate_decision
-from urdu_voice import UrduVoice
+from urdu_voice import MODELS, UrduVoice, configured_voice
 
 TOKEN = "test-only-authentication-token"
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
@@ -49,6 +51,38 @@ def success(request, **updates):
 
 
 class RouterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_urdu_voice_uses_aoede_on_both_models_and_records_the_provider_outcome(self):
+        calls = []
+        wav = b"RIFF" + b"\0" * 4 + b"WAVE" + b"\0" * 45
+
+        def transport(request):
+            payload = json.loads(request.content)
+            calls.append(payload["model"])
+            self.assertEqual(payload["generation_config"]["speech_config"], [{"voice": "Aoede"}])
+            if len(calls) == 1:
+                return httpx.Response(429)
+            return httpx.Response(200, json={"steps": [{"type": "model_output", "content": [
+                {"type": "audio", "data": base64.b64encode(wav).decode()},
+            ]}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            with patch.dict("os.environ", {"GEMINI_API_KEY": "test-only-key", "SAHULAT_URDU_TTS": "true"}):
+                voice = configured_voice(client)
+                self.assertEqual(await voice.speak("اگلی اسکرین کھولیں۔"), wav)
+        self.assertEqual(calls, list(MODELS))
+        attempts = voice.diagnostics()["recent_attempts"]
+        self.assertEqual([entry["outcome"] for entry in attempts], ["rejected", "ok"])
+        self.assertEqual(attempts[0]["http"], 429)
+
+    async def test_urdu_voice_does_not_retry_a_credential_failure(self):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(403))) as client:
+            with patch.dict("os.environ", {"GEMINI_API_KEY": "test-only-key", "SAHULAT_URDU_TTS": "true"}):
+                voice = configured_voice(client)
+                self.assertIsNone(await voice.speak("اگلی اسکرین کھولیں۔"))
+        attempts = voice.diagnostics()["recent_attempts"]
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(attempts[0]["http"], 403)
+
     def test_explicit_urdu_control_keeps_prose_and_recovers_the_semantic_target(self):
         data = question()
         data.update(language="ur-PK", query="رقم کے ساتھ جو مائنس والا بٹن ہے، وہ کس کام آتا ہے؟")
