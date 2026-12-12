@@ -1,6 +1,8 @@
 # Sahulat online assistance
 
-Sahulat handles known guidance locally. With online assistance enabled, the user can review and send an unfamiliar question to this FastAPI service. The service asks Gemini first and Groq second for a structured interpretation. Android resolves live targets, checks prices and constraints, and renders the answer in English or Urdu.
+Sahulat handles explicit guidance controls locally. With online help enabled, it sends contextual questions to this FastAPI service. Gemini and Groq can return a conversational answer in English or Urdu, with optional ride references and a highlight. Android calculates live prices, savings and budget checks from the observed screen. An answer can stand on its own without advancing guidance.
+
+The current Android build requests the conversational format with the `X-Sahulat-Conversation: 2` header. For a deployed test, update the Render service and install the new debug APK. Requests from older Android builds still receive the earlier response format.
 
 ## Run locally on Windows
 
@@ -29,14 +31,14 @@ In a second PowerShell terminal:
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8765/health
 $backendCredential = Read-Host 'Backend access token'
-$headers = @{ Authorization = "Bearer $backendCredential" }
+$headers = @{ Authorization = "Bearer $backendCredential"; "X-Sahulat-Conversation" = "2" }
 Invoke-RestMethod http://127.0.0.1:8765/health -Headers $headers
 $request = @{
     request_id = [guid]::NewGuid().ToString()
     session_id = [guid]::NewGuid().ToString()
     screen_version = 1
     language = 'en-US'
-    query = 'I have 400 rupees and need an AC car'
+    query = 'What might happen if I lower my offer?'
     context = @{
         screen = 'HOME'; phase = 'SET_ROUTE'; goal = 'BOOK'; mode = 'TEACH'
         controls = @('DESTINATION'); focused = $null; rides = @()

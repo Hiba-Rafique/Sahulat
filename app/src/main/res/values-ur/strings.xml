@@ -252,4 +252,9 @@
     <string name="ai_find_ride">%1$s دیکھنے کے لیے فہرست آگے کریں۔</string>
     <string name="ai_you_said">آپ نے کہا: %1$s</string>
     <string name="ai_edit_question">میری بات درست کریں</string>
+    <string name="ai_no_live_prices">جب سواریاں اسکرین پر نظر آئیں گی تو میں ان کے کرائے بتا سکوں گا۔</string>
+    <string name="ai_recheck_ride">دیکھتے ہوئے سواری کی تفصیل بدل گئی۔ دوبارہ پوچھیں، میں اسکرین پر موجود نئی تفصیل دیکھوں گا۔</string>
+    <string name="ai_urdu_read_only">یہ جواب سننے کے لیے اردو آواز انسٹال کریں۔</string>
+    <string name="ai_remember_budget">میں یاد رکھوں گا کہ آپ %1$d روپے تک خرچ کرنا چاہتے ہیں۔</string>
+    <string name="ai_remember_preference">سواریوں کا موازنہ کرتے وقت میں یہ بات یاد رکھوں گا۔</string>
 </resources>

@@ -90,12 +90,12 @@ class GuidanceSessionTest {
 
     @Test
     fun aSpokenJourneyStartsOnHomeAndContinuesEvenInAssistMode() {
-        val starts = listOf(VoiceIntent.Destination("Hospital"), VoiceIntent.Fare, VoiceIntent.Review, VoiceIntent.Next,
+        val starts = listOf(VoiceIntent.Next,
             VoiceIntent.Goal(GuidanceGoal.AC_CAR), VoiceIntent.Goal(GuidanceGoal.CHEAPEST_RIDE))
         for (intent in starts) {
             val session = GuidanceSession()
             session.selectMode(AssistanceMode.ASSIST)
-            session.followVoiceRequest(intent, beforeFare = true)
+            session.followVoiceRequest(intent)
             assertEquals(GuidanceStatus.ACTIVE, session.status)
             assertTrue(requireNotNull(session.cueFor(home)).isNewStep)
             assertTrue(requireNotNull(session.cueFor(route)).isNewStep)
@@ -113,7 +113,7 @@ class GuidanceSessionTest {
         session.selectMode(AssistanceMode.ASSIST)
         session.startOrResume()
         session.pause()
-        session.followVoiceRequest(VoiceIntent.Goal(GuidanceGoal.CHEAPEST_RIDE), beforeFare = true)
+        session.followVoiceRequest(VoiceIntent.Goal(GuidanceGoal.CHEAPEST_RIDE))
         assertEquals(GuidanceStatus.ACTIVE, session.status)
         assertEquals(GuidanceGoal.CHEAPEST_RIDE, session.goal)
         assertTrue(requireNotNull(session.cueFor(home)).isNewStep)
@@ -122,9 +122,10 @@ class GuidanceSessionTest {
     }
 
     @Test
-    fun aQuestionAboutTheVisibleFareDoesNotStartAGuidedJourney() {
+    fun conversationalRequestsDoNotStartAGuidedJourney() {
         val session = GuidanceSession()
-        session.followVoiceRequest(VoiceIntent.Fare, beforeFare = false)
+        listOf(VoiceIntent.Fare, VoiceIntent.Review, VoiceIntent.Destination("Hospital"),
+            VoiceIntent.Explain(GuidanceTarget.AUTO_ACCEPT)).forEach(session::followVoiceRequest)
         assertEquals(GuidanceStatus.IDLE, session.status)
         assertNull(session.cueFor(fare))
     }

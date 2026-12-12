@@ -20,6 +20,7 @@ internal class VoiceSpeech(
     private data class Message(
         val sample: Boolean,
         val render: (Context) -> String,
+        val conversation: Boolean = false,
         val onQueued: () -> Unit = {},
     )
 
@@ -40,6 +41,8 @@ internal class VoiceSpeech(
         if (message != null && preferences.automatic) speak(message)
     }
     private var nextId = 0
+    private var conversationId: String? = null
+    val conversationPlaying get() = conversationId != null || pending?.conversation == true
     var paused = false
         private set
     private var closed = false
@@ -58,9 +61,17 @@ internal class VoiceSpeech(
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String) = Unit
-                override fun onDone(utteranceId: String) { debugLog("TTS completed $utteranceId") }
+                override fun onDone(utteranceId: String) = finished(utteranceId, "completed")
                 @Deprecated("Android speech callback")
-                override fun onError(utteranceId: String) { debugLog("TTS failed $utteranceId") }
+                override fun onError(utteranceId: String) = finished(utteranceId, "failed")
+                override fun onStop(utteranceId: String, interrupted: Boolean) = finished(utteranceId, "stopped")
+
+                private fun finished(id: String, result: String) {
+                    handler.post {
+                        if (conversationId == id) conversationId = null
+                        debugLog("TTS $result $id")
+                    }
+                }
             })
             refreshVoices()
         } else {
@@ -100,7 +111,8 @@ internal class VoiceSpeech(
     }
 
     fun automatic(key: Any?, onQueued: () -> Unit = {}, render: (Context) -> String) {
-        if (key == null || key == lastAutomaticKey || !preferences.enabled || !preferences.automatic || paused) {
+        if (key == null || key == lastAutomaticKey || !preferences.enabled || !preferences.automatic || paused ||
+            conversationPlaying) {
             cancelAutomatic()
             return
         }
@@ -126,6 +138,12 @@ internal class VoiceSpeech(
 
     fun preview(render: (Context) -> String) = speak(Message(true, render))
 
+    fun sayConversation(text: String) {
+        paused = false
+        cancelAutomatic()
+        speak(Message(false, { text }, conversation = true))
+    }
+
     fun replay(fallback: (Context) -> String) {
         paused = false
         speak(last ?: Message(false, fallback))
@@ -141,6 +159,7 @@ internal class VoiceSpeech(
     fun stop() {
         cancelAutomatic()
         pending = null
+        conversationId = null
         engine?.stop()
     }
 
@@ -176,7 +195,7 @@ internal class VoiceSpeech(
             return
         }
         val requested = preferences.language
-        val language = if (requested in voices) requested else VoiceLanguage.ENGLISH
+        val language = if (requested in voices || message.conversation) requested else VoiceLanguage.ENGLISH
         val voice = voices[language] ?: return
         val tts = engine ?: return
         if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return
@@ -184,10 +203,15 @@ internal class VoiceSpeech(
         // Format the entire message in the voice's language, including any English fallback.
         val text = message.render(language.context(base)).take(TextToSpeech.getMaxSpeechInputLength())
         if (text.isBlank()) return
-        val kind = if (message.sample) "preview" else "guidance"
+        val kind = when {
+            message.sample -> "preview"
+            message.conversation -> "answer"
+            else -> "guidance"
+        }
         val id = "$kind ${language.tag} #${++nextId}"
         if (message.sample) debugLog("TTS preview voice ${voice.locale.toLanguageTag()}")
         if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
+            conversationId = id.takeIf { message.conversation }
             if (!message.sample) last = message.copy(onQueued = {})
             message.onQueued()
         } else {

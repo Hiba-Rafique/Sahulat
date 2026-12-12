@@ -251,4 +251,9 @@
     <string name="ai_find_ride">Scroll the ride list to find %1$s.</string>
     <string name="ai_you_said">You said: %1$s</string>
     <string name="ai_edit_question">Edit what I said</string>
+    <string name="ai_no_live_prices">I can compare prices once the ride options are on screen.</string>
+    <string name="ai_recheck_ride">The ride details changed while I was checking. Ask me again and I’ll use what’s on screen now.</string>
+    <string name="ai_urdu_read_only">Install an Urdu voice to hear this answer.</string>
+    <string name="ai_remember_budget">I’ll remember your %1$d rupee limit.</string>
+    <string name="ai_remember_preference">I’ll keep that in mind when comparing rides.</string>
 </resources>

@@ -7,20 +7,53 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.sahulat.accessibility.ScreenBounds
 import com.example.sahulat.guidance.AirConditioning
+import com.example.sahulat.guidance.AssistanceMode
 import com.example.sahulat.guidance.Fare
 import com.example.sahulat.guidance.FareKind
 import com.example.sahulat.guidance.RideOption
 import com.example.sahulat.guidance.SemanticScreen
+import com.example.sahulat.guidance.InDriveScreen
+import com.example.sahulat.guidance.ScreenRecognition
 import com.example.sahulat.guidance.Vehicle
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class BudgetAnswerTest {
+    @Test fun answerOnlyHasNoTargetAndDoesNotReadTheNavigationStep() {
+        val prose = "Drivers can decline a lower offer. You may have to wait longer."
+        val reply = answer(AssistDecision(AssistIntent.ANSWER, explanation = prose),
+            SemanticScreen(emptyMap()), AssistMemory(), AssistanceMode.TEACH,
+            next = { error("Unexpected navigation") }, review = { error("Unexpected review") })
+
+        assertEquals(prose, reply.text(contextFor(Locale.US)))
+        assertNull(reply.target)
+        assertNull(reply.ride)
+    }
+
+    @Test fun fareFollowupLeadsWithExplanationAndCalculatesTheDifferenceLocally() {
+        val mini = ride("Mini", 289, Vehicle.CAR, AirConditioning.UNKNOWN)
+        val cooled = ride("Ride A/C", 347, Vehicle.CAR, AirConditioning.YES)
+        val screen = SemanticScreen(emptyMap(), options = listOf(mini, cooled),
+            recognition = ScreenRecognition(InDriveScreen.RIDE_OPTIONS, 100))
+        val memory = AssistMemory(preferences = RidePreferences(budgetPkr = 600, acRequired = true),
+            recentRides = listOf(cooled.assistId, mini.assistId))
+        val prose = "If you can go without AC, compare the fares you see here."
+        val reply = answer(AssistDecision(AssistIntent.SAVINGS, explanation = prose), screen, memory,
+            AssistanceMode.ASSIST, next = { error("Unexpected navigation") }, review = { error("Unexpected review") })
+        val text = reply.text(contextFor(Locale.US))
+
+        assertTrue(text, text.startsWith(prose))
+        assertTrue(text, text.contains("58") && text.contains("Mini"))
+        assertEquals(listOf(cooled.assistId, mini.assistId), reply.references)
+        assertNull(reply.target)
+    }
+
     @Test fun spokenBudgetAnswerListsObservedOptionsInEnglishAndUrdu() {
         val rides = listOf(
             ride("Moto", 118, Vehicle.MOTORCYCLE, AirConditioning.NO),

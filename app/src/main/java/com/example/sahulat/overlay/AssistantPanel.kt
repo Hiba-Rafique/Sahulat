@@ -199,7 +199,6 @@ internal class AssistantPanel(
         }
     }
 
-    fun showVoiceReview() = show(Page.REVIEW, announcePage = false)
     fun showAnswer() = show(Page.MAIN, announcePage = false)
 
     fun setAvailableRoom(width: Int, height: Int) {
@@ -284,13 +283,10 @@ internal class AssistantPanel(
         }
         body.addSpaced(button(context.getString(R.string.ai_ask), AssistantIcon.MIC, primary = true, onClick = onSpeak))
         when {
-            state.answerRides.size > 1 -> body.addSpaced(
-                button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) },
-            )
             state.voiceEnabled && state.voiceMessage != null -> body.addSpaced(
                 button(context.getString(R.string.voice_replay), AssistantIcon.SPEAKER, onClick = onReplay),
             )
-            state.stage == 1 || state.stage == 2 -> body.addSpaced(
+            state.answerRides.size > 1 || state.stage == 1 || state.stage == 2 -> body.addSpaced(
                 button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) },
             )
             else -> addGuidanceButton(state)

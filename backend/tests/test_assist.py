@@ -85,6 +85,70 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health["gemini"]["flash-next"], "eligible")
         self.assertEqual(health["groq"]["openai/gpt-oss-20b"], "eligible")
 
+    async def test_followup_can_answer_without_usable_visual_fields(self):
+        data = question()
+        data["query"] = "Aur agar driver mana kar de?"
+        data["memory"]["previous_answer"] = "A lower offer may be less attractive to drivers."
+        reply = "The driver can decline the offer. You can wait for another driver to respond."
+
+        def transport(req):
+            payload = json.loads(req.content)
+            context = json.loads(payload["contents"][0]["parts"][0]["text"])
+            self.assertEqual(context["query"], data["query"])
+            self.assertEqual(context["memory"]["previous_answer"], data["memory"]["previous_answer"])
+            return success(req, intent="ANSWER", answer=reply, target="UNKNOWN_CONTROL", rides=["unknown"],
+                           budget_pkr=None, goal=None, vehicle=None, ac_required=None)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            outcome, result = await Router((GEMINI,), client).assist(AssistRequest.model_validate(data))
+        self.assertEqual(outcome, "ok")
+        self.assertEqual(result.answer, reply)
+        self.assertIsNone(result.target)
+        self.assertEqual(result.rides, [])
+
+    async def test_unverified_answer_falls_back_to_next_model(self):
+        data = question()
+        data["query"] = "Why might an AC ride cost more?"
+        responses = [
+            {"intent": "ANSWER", "answer": "The fare is 400 rupees right now."},
+            {"intent": "ANSWER", "answer": "Cooling and vehicle type can affect the price."},
+        ]
+
+        def transport(req):
+            return success(req, budget_pkr=None, **responses.pop(0))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            outcome, result = await Router((GEMINI,), client).assist(AssistRequest.model_validate(data))
+        self.assertEqual(outcome, "ok")
+        self.assertEqual(len(responses), 0)
+        self.assertEqual(result.answer, "Cooling and vehicle type can affect the price.")
+
+    def test_validation_preserves_the_useful_sentence_and_removes_the_app_prediction(self):
+        data = question()
+        data["query"] = "What if the driver declines?"
+        raw = Decision(answer="Another driver may still respond. The app will show a new ride.", target="CURRENT_FARE")
+        validated, changes = validate_decision(raw, AssistRequest.model_validate(data))
+        self.assertEqual(validated.answer, "Another driver may still respond.")
+        self.assertIsNone(validated.target)
+        self.assertEqual(changes, ["answer", "target"])
+
+        data["language"] = "ur-PK"
+        validated, _ = validate_decision(raw, AssistRequest.model_validate(data))
+        self.assertFalse(grounded(validated, AssistRequest.model_validate(data)))
+
+    def test_verified_budget_preference_can_be_acknowledged_by_phone(self):
+        data = question()
+        data["query"] = "Please remember my maximum is 600 rupees."
+        request = AssistRequest.model_validate(data)
+        validated, _ = validate_decision(Decision(
+            intent="PREFERENCES", answer="Your budget is 600 rupees.", vehicle="ANY", ac_required=False,
+        ), request)
+        self.assertIsNone(validated.answer)
+        self.assertEqual(validated.budget_pkr, 600)
+        self.assertIsNone(validated.vehicle)
+        self.assertIsNone(validated.ac_required)
+        self.assertTrue(grounded(validated, request))
+
     async def test_auth_and_provider_outage_open_circuit(self):
         for error in (401, 502):
             calls = []
@@ -223,6 +287,20 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EndpointTests(unittest.TestCase):
+    def test_response_version_keeps_older_apps_compatible(self):
+        class AnswerRouter:
+            async def assist(self, _question):
+                return "ok", Decision(answer="A driver can decline a fare offer.")
+
+        with TestClient(create_app(AnswerRouter(), token=TOKEN)) as client:
+            old = client.post("/assist", json=question(), headers=HEADERS).json()["decision"]
+            self.assertEqual(old["intent"], "UNAVAILABLE")
+            self.assertNotIn("answer", old)
+            new = client.post("/assist", json=question(),
+                              headers=HEADERS | {"X-Sahulat-Conversation": "2"}).json()["decision"]
+            self.assertEqual(new["intent"], "ANSWER")
+            self.assertEqual(new["answer"], "A driver can decline a fare offer.")
+
     def test_auth_schema_limits_privacy_and_offline(self):
         router = Router((), None)
         with TestClient(create_app(router, token=TOKEN)) as client:

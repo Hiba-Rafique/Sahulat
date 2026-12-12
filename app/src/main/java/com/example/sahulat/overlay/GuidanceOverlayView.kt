@@ -176,6 +176,10 @@ internal class GuidanceOverlayView(context: Context) : View(context) {
     }
 
     private fun drawInstruction(canvas: Canvas, safeBottom: Float) {
+        if (title.isEmpty() && instruction.isEmpty()) {
+            drawStandaloneArrow(canvas, safeBottom)
+            return
+        }
         val padding = context.dp(10).toFloat()
         val iconSpace = context.dp(32).toFloat()
         val cardWidth = minOf(context.dp(242).toFloat(), viewportRect.width() - 2 * padding)

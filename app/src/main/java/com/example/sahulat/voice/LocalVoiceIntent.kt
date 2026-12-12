@@ -15,23 +15,14 @@ internal sealed interface VoiceIntent {
     data object Unknown : VoiceIntent
 }
 
-internal fun GuidanceSession.followVoiceRequest(intent: VoiceIntent, beforeFare: Boolean) {
+internal fun GuidanceSession.followVoiceRequest(intent: VoiceIntent) {
     when (intent) {
-        is VoiceIntent.Goal -> {
-            selectGoal(intent.goal)
-            startSpokenJourney()
-            startOrResume()
-            return
-        }
-        VoiceIntent.Review -> {
-            if (!beforeFare) return
-            selectGoal(GuidanceGoal.REVIEW)
-        }
-        VoiceIntent.Fare -> if (!beforeFare) return
-        is VoiceIntent.Destination, VoiceIntent.Next -> Unit
-        is VoiceIntent.Explain, VoiceIntent.Unknown -> return
+        is VoiceIntent.Goal -> selectGoal(intent.goal)
+        VoiceIntent.Next -> Unit
+        else -> return
     }
     startSpokenJourney()
+    startOrResume()
 }
 
 internal object LocalVoiceIntent {

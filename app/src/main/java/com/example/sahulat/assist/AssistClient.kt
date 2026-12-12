@@ -16,7 +16,9 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.EmptyCoroutineContext
 
-internal data class AssistReply(val outcome: String, val decision: AssistDecision? = null)
+internal data class AssistReply(
+    val outcome: String, val decision: AssistDecision? = null, val conversation: Boolean = false,
+)
 
 internal class AssistClient {
     private class AccessDenied : IOException()
@@ -51,6 +53,7 @@ internal class AssistClient {
                         connection.instanceFollowRedirects = false
                         connection.doOutput = true
                         connection.setRequestProperty("Content-Type", "application/json")
+                        connection.setRequestProperty("X-Sahulat-Conversation", "2")
                         settings.token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
                         val bytes = body.toString().toByteArray(Charsets.UTF_8)
                         connection.setFixedLengthStreamingMode(bytes.size)
@@ -72,7 +75,8 @@ internal class AssistClient {
                         connection.disconnect()
                     }
                 }
-                val extended = screen.rides.isNotEmpty() && legacyServer != settings.url
+                val extended = (screen.rides.isNotEmpty() || memory.previousAnswer != null) &&
+                    legacyServer != settings.url
                 var (status, response) = post(extended)
                 if (status == 422 && extended && continuation.isActive) {
                     val retry = post(false)
@@ -132,7 +136,10 @@ internal class AssistClient {
             .putNullable("budget_pkr", memory.preferences.budgetPkr)
             .put("vehicle", memory.preferences.vehicle.name).put("ac_required", memory.preferences.acRequired)
             .put("recent_rides", JSONArray(memory.recentRides)).putNullable("recent_control", memory.recentControl?.name)
-            .put("clarification", memory.clarification.name))
+            .put("clarification", memory.clarification.name)
+            .apply {
+                if (extended) memory.previousAnswer?.takeIf(::safeExplanation)?.let { put("previous_answer", it) }
+            })
 
     private fun parseReply(
         json: JSONObject, request: String, session: String, version: Int,
@@ -145,7 +152,8 @@ internal class AssistClient {
             "ok" -> {
                 val value = json.getJSONObject("decision")
                 val rides = value.getJSONArray("rides")
-                if (value.keys().asSequence().toSet() != decisionKeys || rides.length() > 12) {
+                if (value.keys().asSequence().toSet() - optionalDecisionKeys != decisionKeys ||
+                    rides.length() > 12) {
                     return AssistReply("invalid")
                 }
                 val decision = AssistDecision(
@@ -155,12 +163,19 @@ internal class AssistClient {
                     value.get("clear_budget") as Boolean,
                     value.enum<VehiclePreference>("vehicle"),
                     value.get("ac_required").let { if (it == JSONObject.NULL) null else it as Boolean },
-                    value.enum<GuidanceTarget>("target"),
-                    List(rides.length()) { rides.get(it) as String },
+                    (value.opt("target") as? String)?.let { name ->
+                        screen.controls.firstOrNull { it.name == name }
+                    },
+                    List(rides.length()) { rides.opt(it) as? String }
+                        .filterNotNull().filter { id -> screen.rides.any { it.id == id } }.distinct(),
                     value.get("cheaper_alternative") as Boolean,
                     enumValueOf(value.getString("clarification")),
+                    (value.opt("answer") as? String)?.trim()?.takeIf(::safeExplanation),
+                    value.opt("pause_guidance") == true,
+                    value.opt("consider_without_ac") == true,
                 )
-                if (decision.grounded(screen, query)) AssistReply(outcome, decision) else AssistReply("invalid")
+                if (decision.grounded(screen, query)) AssistReply(outcome, decision, value.has("answer"))
+                else AssistReply("invalid")
             }
             else -> AssistReply("invalid")
         }
@@ -175,5 +190,6 @@ internal class AssistClient {
     private companion object {
         val decisionKeys = setOf("intent", "goal", "budget_pkr", "clear_budget", "vehicle", "ac_required",
             "target", "rides", "cheaper_alternative", "clarification")
+        val optionalDecisionKeys = setOf("answer", "pause_guidance", "consider_without_ac")
     }
 }

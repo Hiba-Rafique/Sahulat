@@ -16,13 +16,12 @@ import java.math.BigDecimal
 import java.util.Locale
 
 internal enum class AssistIntent {
-    GUIDE, RECOMMEND, OPTIONS, CONTEXT_HELP, COMPARE, SAVINGS, BUDGET, EXPLAIN, FARE, PAYMENT, REVIEW, COMFORT,
+    ANSWER, PREFERENCES, GUIDE, RECOMMEND, OPTIONS, CONTEXT_HELP, COMPARE, SAVINGS, BUDGET, EXPLAIN, FARE, PAYMENT, REVIEW, COMFORT,
     PRICE_REASON, WHY_RECOMMEND, CHOICE, CLARIFY, UNAVAILABLE, UNRELATED,
 }
 
 internal enum class VehiclePreference { ANY, CAR, MOTORCYCLE, NO_MOTORCYCLE }
 internal enum class Clarification { NONE, BUDGET, VEHICLE, AC, REFERENCE }
-internal enum class DestinationIntent { HOSPITAL }
 
 internal data class RidePreferences(
     val budgetPkr: Int? = null,
@@ -61,9 +60,9 @@ internal data class AssistMemory(
     val recentRides: List<String> = emptyList(),
     val recentControl: GuidanceTarget? = null,
     val clarification: Clarification = Clarification.NONE,
-    val destination: DestinationIntent? = null,
     val lastRecommendation: String? = null,
     val showOptions: Boolean = false,
+    val previousAnswer: String? = null,
 ) {
     fun onScreen(context: AssistContext) = copy(
         recentRides = recentRides.filter { id -> context.rides.any { it.id == id } },
@@ -83,6 +82,9 @@ internal data class AssistDecision(
     val rides: List<String> = emptyList(),
     val cheaperAlternative: Boolean = false,
     val clarification: Clarification = Clarification.NONE,
+    val explanation: String? = null,
+    val pauseGuidance: Boolean = false,
+    val considerWithoutAc: Boolean = false,
 ) {
     fun grounded(context: AssistContext, query: String): Boolean =
         (target == null || target in context.controls) &&
@@ -90,8 +92,50 @@ internal data class AssistDecision(
             rides.all { ref -> context.rides.any { it.id == ref } } &&
             (budgetPkr == null || budgetPkr in queryNumbers(query) && budgetPkr in 1..1_000_000) &&
             !(clearBudget && budgetPkr != null) &&
-            (intent != AssistIntent.EXPLAIN || target != null) &&
+            (intent != AssistIntent.EXPLAIN || target != null || explanation != null) &&
+            (intent != AssistIntent.ANSWER || explanation != null) &&
+            (intent != AssistIntent.PREFERENCES || explanation != null || budgetPkr != null || clearBudget ||
+                vehicle != null || acRequired != null) &&
             (intent != AssistIntent.CLARIFY || clarification != Clarification.NONE)
+}
+
+internal fun RidePreferences.applyRequest(decision: AssistDecision): RidePreferences {
+    if (decision.intent !in setOf(AssistIntent.PREFERENCES, AssistIntent.RECOMMEND, AssistIntent.OPTIONS,
+            AssistIntent.BUDGET, AssistIntent.GUIDE)) return this
+    return updated(if (decision.considerWithoutAc) decision.copy(acRequired = null) else decision)
+}
+
+private val liveDetail = Regex(
+    """\p{Nd}|\b(?:rupees?|pkr|rs|dollars?|minutes?|kilomet(?:ers?|res?))\b|روپ[ےیہ]|منٹ""", RegexOption.IGNORE_CASE,
+)
+
+internal fun safeExplanation(text: String) =
+    text.length <= 480 && mayShareQuery(text) && !liveDetail.containsMatchIn(text)
+
+internal fun explicitVoiceAction(query: String): VoiceIntent? {
+    val phrase = query.lowercase(Locale.ROOT).trim().replace(Regex("""[^\p{L}\p{M}]+"""), " ").trim()
+    return when (phrase) {
+        "next", "next step", "what next", "what should i do next", "resume guidance",
+        "which onscreen control should i press next", "what should i press next",
+        "which button should i press next", "where should i tap next",
+        "ab kya karun", "ab kahan dabana hai", "achha ab kahan dabana hai", "aage kya",
+        "اب کیا کروں", "اب کہاں دباؤں", "اگلا قدم", "رہنمائی جاری رکھیں" -> VoiceIntent.Next
+        "guide me", "start guidance" -> VoiceIntent.Goal(GuidanceGoal.BOOK)
+        else -> null
+    }
+}
+
+internal fun initialVoiceGoal(query: String): VoiceIntent? {
+    val phrase = query.lowercase(Locale.ROOT).trim().trimEnd('.', '!', '?', '؟', '۔')
+    val request = phrase.replace(Regex("""^(?:i (?:want|need) |mujhe )(?:the |a )?"""), "")
+    return when (request) {
+        "cheapest ride", "sab se sasti ride", "sasti ride chahiye", "سب سے سستی سواری" ->
+            VoiceIntent.Goal(GuidanceGoal.CHEAPEST_RIDE)
+        "book a ride", "ride chahiye", "سواری چاہیے" -> VoiceIntent.Goal(GuidanceGoal.BOOK)
+        "ac car", "ac wali gari chahiye", "اے سی والی گاڑی چاہیے" -> VoiceIntent.Goal(GuidanceGoal.AC_CAR)
+        "cheapest car" -> VoiceIntent.Goal(GuidanceGoal.AFFORDABLE_CAR)
+        else -> null
+    }
 }
 
 internal data class AssistRide(
@@ -237,11 +281,6 @@ internal fun spokenControl(query: String): SpokenControl? =
         "pause guidance", "guidance roko", "رہنمائی روکیں" -> SpokenControl.PAUSE
         "end guidance", "guidance khatam karo", "رہنمائی ختم کریں" -> SpokenControl.END
         else -> null
-    }
-
-internal fun destinationIntent(query: String): DestinationIntent? =
-    DestinationIntent.HOSPITAL.takeIf {
-        Regex("""\b(hospital|hospitaal|aspatal)\b|ہسپتال|اسپتال""", RegexOption.IGNORE_CASE).containsMatchIn(query)
     }
 
 internal fun offlineDecision(query: String, memory: AssistMemory): AssistDecision? {

@@ -135,9 +135,20 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
                     await asyncio.gather(processing, connection, return_exceptions=True)
             return {"request_id": question.request_id, "session_id": question.session_id,
                     "screen_version": question.screen_version, "outcome": outcome,
-                    "decision": decision.model_dump(mode="json") if decision else None}
+                    "decision": response_decision(decision, request.headers.get("X-Sahulat-Conversation") == "2")}
 
     return app
+
+
+def response_decision(decision, conversation):
+    if decision is None:
+        return None
+    if conversation:
+        return decision.model_dump(mode="json")
+    data = decision.model_dump(mode="json", exclude={"answer", "pause_guidance", "consider_without_ac"})
+    if data["intent"] in {"ANSWER", "PREFERENCES"}:
+        data["intent"] = "UNAVAILABLE"
+    return data
 
 
 app = create_app()
