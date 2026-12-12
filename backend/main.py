@@ -9,11 +9,12 @@ from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
 
 from providers import Router, configured_providers
 from schemas import AssistRequest, PRIVATE_QUERY
+from urdu_voice import configured_voice
 
 MAX_BODY = 12_288
 
@@ -25,7 +26,7 @@ def timing(name, default, minimum, maximum):
     return value
 
 
-def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4, guest_help=None):
+def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4, guest_help=None, urdu_voice=None):
     @asynccontextmanager
     async def lifespan(app):
         load_dotenv(Path(__file__).with_name(".env"))
@@ -46,6 +47,7 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
             )
             app.state.guest_recent = deque()
             app.state.active = asyncio.Semaphore(concurrency)
+            app.state.urdu_voice = urdu_voice if urdu_voice is not None else configured_voice(client)
             yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -72,6 +74,37 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
         if not app.state.guest_help:
             raise HTTPException(404, "Guest help is disabled")
         return await answer(request, guest=True)
+
+    @app.post("/speech")
+    async def speech(request: Request):
+        guest = not authorized(request)
+        if guest and not app.state.guest_help:
+            raise HTTPException(401, "Unauthorized")
+        key = request.headers.get("X-Sahulat-Speech-Ticket", "")
+        if len(key) != 32:
+            raise HTTPException(404, "Speech unavailable")
+        wav = await while_connected(request, app.state.urdu_voice.fetch(key, guest=guest))
+        if wav is None:
+            raise HTTPException(404, "Speech unavailable")
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    async def while_connected(request, operation):
+        async def disconnected():
+            while (await request.receive())["type"] != "http.disconnect":
+                continue
+
+        processing = asyncio.create_task(operation)
+        connection = asyncio.create_task(disconnected())
+        try:
+            done, _ = await asyncio.wait((processing, connection), return_when=asyncio.FIRST_COMPLETED)
+            if connection in done:
+                raise HTTPException(499, "Request cancelled")
+            return processing.result()
+        finally:
+            for task in (processing, connection):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(processing, connection, return_exceptions=True)
 
     def claim_guest_slot(source):
         now = time.monotonic()
@@ -117,25 +150,17 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
                 if guest:
                     claim_guest_slot(request.client.host if request.client else "")
 
-                async def disconnected():
-                    while (await request.receive())["type"] != "http.disconnect":
-                        continue
-
-                processing = asyncio.create_task(app.state.router.assist(question))
-                connection = asyncio.create_task(disconnected())
-                try:
-                    done, _ = await asyncio.wait((processing, connection), return_when=asyncio.FIRST_COMPLETED)
-                    if connection in done:
-                        raise HTTPException(499, "Request cancelled")
-                    outcome, decision = processing.result()
-                finally:
-                    for task in (processing, connection):
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(processing, connection, return_exceptions=True)
-            return {"request_id": question.request_id, "session_id": question.session_id,
+                outcome, decision = await while_connected(request, app.state.router.assist(question))
+            conversation = request.headers.get("X-Sahulat-Conversation") == "2"
+            payload = {"request_id": question.request_id, "session_id": question.session_id,
                     "screen_version": question.screen_version, "outcome": outcome,
-                    "decision": response_decision(decision, request.headers.get("X-Sahulat-Conversation") == "2")}
+                    "decision": response_decision(decision, conversation)}
+            if (conversation and question.language == "ur-PK" and request.headers.get("X-Sahulat-Urdu-Voice") == "1"
+                    and decision and decision.answer and decision.intent in {"ANSWER", "EXPLAIN", "CONTEXT_HELP"}):
+                ticket = app.state.urdu_voice.issue(decision.answer, guest=guest)
+                if ticket:
+                    payload["speech_ticket"] = ticket
+            return payload
 
     return app
 

@@ -10,13 +10,15 @@ import com.example.sahulat.guidance.RideOption
 import com.example.sahulat.guidance.SemanticScreen
 import com.example.sahulat.guidance.TaskPhase
 import com.example.sahulat.guidance.Vehicle
+import com.example.sahulat.guidance.isAcCategory
+import com.example.sahulat.guidance.miniRideLabels
 import com.example.sahulat.voice.LocalVoiceIntent
 import com.example.sahulat.voice.VoiceIntent
 import java.math.BigDecimal
 import java.util.Locale
 
 internal enum class AssistIntent {
-    ANSWER, PREFERENCES, GUIDE, RECOMMEND, OPTIONS, CONTEXT_HELP, COMPARE, SAVINGS, BUDGET, EXPLAIN, FARE, PAYMENT, REVIEW, COMFORT,
+    ANSWER, PREFERENCES, GUIDE, RECOMMEND, OPTIONS, AC_LOOKUP, CONTEXT_HELP, COMPARE, SAVINGS, BUDGET, EXPLAIN, FARE, PAYMENT, REVIEW, COMFORT,
     PRICE_REASON, WHY_RECOMMEND, CHOICE, CLARIFY, UNAVAILABLE, UNRELATED,
 }
 
@@ -85,6 +87,7 @@ internal data class AssistDecision(
     val explanation: String? = null,
     val pauseGuidance: Boolean = false,
     val considerWithoutAc: Boolean = false,
+    val locateControl: Boolean = false,
 ) {
     fun grounded(context: AssistContext, query: String): Boolean =
         (target == null || target in context.controls) &&
@@ -174,14 +177,11 @@ internal data class AssistContext(
     }
 }
 
-private val RideOption.safeCategory get() = when (key) {
-    "moto", "motorcycle" -> "MOTO"
-    "mini" -> "MINI"
-    "ride ac", "ride a/c" -> "RIDE_AC"
-    "premium" -> "PREMIUM"
-    "comfort" -> "COMFORT"
-    "economy" -> "ECONOMY"
-    "ride" -> "RIDE"
+internal val RideOption.safeCategory get() = when {
+    key in setOf("moto", "motorcycle") -> "MOTO"
+    key in miniRideLabels -> "MINI"
+    isAcCategory(key) -> "RIDE_AC"
+    key in setOf("premium", "comfort", "economy", "ride") -> key.uppercase(Locale.ROOT)
     else -> null
 }
 

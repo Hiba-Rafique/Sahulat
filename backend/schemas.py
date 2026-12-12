@@ -89,6 +89,21 @@ BUDGET_CLEAR = re.compile(
     r"\b(?:remove|clear|forget|ignore|no)\s+(?:(?:the|my)\s+)?(?:price |spending )?(?:budget|limit)\b"
     r"|بجٹ.{0,18}(?:ہٹا|بھول)|کوئی حد نہیں", re.IGNORECASE,
 )
+CONTROL_NOUN = re.compile(r"\b(?:button|control|switch|toggle|batan)\b|بٹن|سوئچ", re.IGNORECASE)
+CONTROL_TOPICS = {
+    "DECREASE_FARE": re.compile(r"\b(?:minus|lower fare|decrease fare|kam kiraya)\b|مائنس|کرای[ہے] کم", re.IGNORECASE),
+    "INCREASE_FARE": re.compile(r"\b(?:plus|raise fare|increase fare)\b|پلس|کرای[ہے] بڑھ", re.IGNORECASE),
+    "PAYMENT": re.compile(r"\b(?:payment|cash)\b|ادائیگی|کیش", re.IGNORECASE),
+    "AUTO_ACCEPT": re.compile(r"\bauto[ -]?accept\b|آٹو ایکسپٹ|آٹو قبول", re.IGNORECASE),
+    "FIND_DRIVERS": re.compile(r"\bfind drivers\b|ڈرائیور ڈھونڈ", re.IGNORECASE),
+}
+
+
+def explicit_control(query, controls):
+    if not CONTROL_NOUN.search(query):
+        return None
+    topics = [target for target, pattern in CONTROL_TOPICS.items() if pattern.search(query)]
+    return topics[0] if len(topics) == 1 and topics[0] in controls else None
 
 
 def query_amounts(query):
@@ -227,6 +242,9 @@ def validate_decision(decision: Decision, request: AssistRequest):
         changes["rides"] = available_rides
     if decision.target is not None and (decision.target not in context.controls or decision.intent == "ANSWER"):
         changes["target"] = None
+    mentioned_control = explicit_control(request.query, context.controls)
+    if mentioned_control is not None and decision.intent in {"ANSWER", "EXPLAIN", "GUIDE"}:
+        changes.update(intent="EXPLAIN", clarification="NONE", target=mentioned_control)
     if decision.budget_pkr is not None and decision.budget_pkr not in query_amounts(request.query):
         changes["budget_pkr"] = None
     if decision.vehicle is not None and not (
@@ -244,7 +262,7 @@ def validate_decision(decision: Decision, request: AssistRequest):
             changes.update(budget_pkr=budget, clear_budget=False)
         if not decision.answer and RIDE_OPTIONS.search(request.query) and decision.intent != "OPTIONS":
             changes.update(intent="OPTIONS", clarification="NONE")
-    if decision.intent == "EXPLAIN" and changes.get("target", decision.target) is None:
+    if changes.get("intent", decision.intent) == "EXPLAIN" and changes.get("target", decision.target) is None:
         target = next((value for value in (context.focused, request.memory.recent_control)
                        if value is not None and value in context.controls), None)
         if changes.get("answer", decision.answer) is not None:

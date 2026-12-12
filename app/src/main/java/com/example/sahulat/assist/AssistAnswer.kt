@@ -45,13 +45,25 @@ internal fun answer(
     fun quote(localized: Context, ride: RideOption): String =
         localized.getString(R.string.ai_ride_price, ride.category,
             ride.fare?.let { GuidanceExplanations.formatFare(localized, it) } ?: localized.getString(R.string.value_unavailable))
+    fun acDetails(localized: Context, ride: RideOption): String = localized.getString(when (ride.airConditioning) {
+        AirConditioning.YES -> R.string.ai_ac_lookup
+        AirConditioning.NO -> R.string.ai_comparison_no_ac
+        AirConditioning.UNKNOWN -> R.string.ai_comparison_ac_unknown
+    }, ride.category)
     fun compare(): AssistAnswer {
         val first = reference ?: visible.firstOrNull { it.fare != null }
         val second = mentioned.getOrNull(1) ?: recent.firstOrNull { it != first }
             ?: cheapestObserved(visible.filter { it != first }, preferences)
-        val firstFare = first?.fare ?: return message(R.string.ai_need_two)
-        val secondFare = second?.fare ?: return message(R.string.ai_need_two)
-        val difference = fareDifference(firstFare, secondFare) ?: return message(R.string.ai_need_two)
+        if (first == null || second == null) return message(R.string.ai_need_two)
+        val firstFare = first.fare
+        val secondFare = second.fare
+        val difference = if (firstFare != null && secondFare != null) fareDifference(firstFare, secondFare) else null
+        if (difference == null || firstFare == null || secondFare == null) {
+            if (decision.intent != AssistIntent.COMPARE) return message(R.string.ai_need_two)
+            return AssistAnswer({ localized ->
+                "${acDetails(localized, first)} ${acDetails(localized, second)} ${localized.getString(R.string.ai_need_two)}"
+            }, references = listOf(first.assistId, second.assistId))
+        }
         val lower = if (firstFare.amount <= secondFare.amount) first else second
         val estimated = firstFare.kind == FareKind.ESTIMATED || secondFare.kind == FareKind.ESTIMATED
         return AssistAnswer({ context ->
@@ -62,8 +74,13 @@ internal fun answer(
                 estimated -> context.getString(R.string.ai_difference_estimated, lower.category, amount)
                 else -> context.getString(R.string.ai_difference, lower.category, amount)
             }
-            if (decision.intent == AssistIntent.SAVINGS && mode == AssistanceMode.ASSIST) delta
-            else quote(context, first) + " " + quote(context, second) + " " + delta
+            val prices = quote(context, first) + " " + quote(context, second) + " " + delta
+            when {
+                decision.intent == AssistIntent.SAVINGS && mode == AssistanceMode.ASSIST -> delta
+                decision.intent == AssistIntent.COMPARE ->
+                    "${acDetails(context, first)} ${acDetails(context, second)} $prices"
+                else -> prices
+            }
         }, ride = lower, references = listOf(first.assistId, second.assistId))
     }
 
@@ -76,6 +93,18 @@ internal fun answer(
         })
         AssistIntent.GUIDE -> AssistAnswer(next)
         AssistIntent.OPTIONS -> if (inFare) budgetOptionsAnswer(screen, preferences) else message(R.string.ai_no_live_prices)
+        AssistIntent.AC_LOOKUP -> {
+            val rides = screen.options.filter { it.vehicle == Vehicle.CAR && it.airConditioning == AirConditioning.YES }
+            if (!inFare) message(R.string.ai_no_live_prices)
+            else if (rides.isEmpty()) message(R.string.ai_no_confirmed_ac)
+            else AssistAnswer({ localized ->
+                rides.joinToString(" ") { ride ->
+                    localized.getString(R.string.ai_ac_lookup, ride.category) + " " +
+                        (ride.fare?.let { GuidanceExplanations.formatFare(localized, it) }
+                            ?: localized.getString(R.string.ai_prices_missing))
+                }
+            }, ride = rides.singleOrNull(), references = rides.map { it.assistId })
+        }
         AssistIntent.CONTEXT_HELP -> {
             val control = decision.target
             when {
@@ -87,8 +116,13 @@ internal fun answer(
         AssistIntent.EXPLAIN -> {
             val control = decision.target
             if (control == null) message(R.string.ai_unavailable) else {
-                val description = if (control == GuidanceTarget.PAYMENT && screen.payment != PaymentMethod.CASH)
-                    R.string.voice_payment_generic else GuidanceExplanations.explain(control)
+                val description = when {
+                    decision.locateControl && control == GuidanceTarget.DECREASE_FARE -> R.string.ai_use_minus
+                    decision.locateControl && control == GuidanceTarget.INCREASE_FARE -> R.string.ai_use_plus
+                    decision.locateControl && control == GuidanceTarget.PAYMENT -> R.string.ai_use_payment
+                    control == GuidanceTarget.PAYMENT && screen.payment != PaymentMethod.CASH -> R.string.voice_payment_generic
+                    else -> GuidanceExplanations.explain(control)
+                }
                 message(description, control)
             }
         }

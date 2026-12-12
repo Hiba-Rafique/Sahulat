@@ -42,11 +42,13 @@ internal fun VoiceSettings(
     val availability by speech.availability.collectAsState()
     var enabled by remember { mutableStateOf(preferences.enabled) }
     var automatic by remember { mutableStateOf(preferences.automatic) }
+    var onlineUrdu by remember { mutableStateOf(preferences.onlineUrdu) }
     var speed by remember { mutableStateOf(preferences.speed) }
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             enabled = preferences.enabled
             automatic = preferences.automatic
+            onlineUrdu = preferences.onlineUrdu
             speed = preferences.speed
         }
         preferences.listen(listener)
@@ -90,6 +92,14 @@ internal fun VoiceSettings(
             VoiceSwitch(R.string.voice_auto_option, automatic) {
                 automatic = it
                 preferences.automatic = it
+            }
+            if (preferences.language == VoiceLanguage.URDU) {
+                VoiceSwitch(R.string.voice_online_urdu, onlineUrdu) {
+                    onlineUrdu = it
+                    preferences.onlineUrdu = it
+                    if (!it) speech.stop()
+                }
+                if (onlineUrdu) Text(stringResource(R.string.voice_online_urdu_note))
             }
             Text(stringResource(R.string.voice_speed, (speed * 100).roundToInt()))
             Slider(value = speed, onValueChange = { speed = it }, valueRange = 0.7f..1.2f, steps = 4,

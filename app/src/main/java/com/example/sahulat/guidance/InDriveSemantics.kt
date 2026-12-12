@@ -41,6 +41,10 @@ internal data class SemanticScreen(
 internal fun ScreenNode.idSuffix(): String =
     resourceId.orEmpty().substringAfterLast('/').lowercase(Locale.ROOT)
 
+internal val miniRideLabels = setOf("mini", "منی")
+private val acRideLabel = Regex("""^(?:ride a\s*/?\s*c|رائیڈ اے سی|اے سی رائیڈ)$""")
+internal fun isAcCategory(label: String) = acRideLabel.matches(label)
+
 internal object InDriveSemantics {
     private val alternateCard = Regex("(?:sbs_tariff_card|ride_option_card|tariff_card)_?[0-9]+")
     private val alternatePrice = Regex("(?:sbs_tariff_price|ride_option_price|tariff_price)(?:_?[0-9]+)?")
@@ -52,9 +56,8 @@ internal object InDriveSemantics {
     private val footerIds = setOf("form_footer_container", "autoaccept_container", "auto_accept_switch")
     private val pickupPrefix = Regex("^(?:from|pickup(?: location| point)?)(?:\\s*[:,]\\s*|\\s+)(.+)$", RegexOption.IGNORE_CASE)
     private val destinationPrefix = Regex("^(?:to|destination)(?:\\s*[:,]\\s*|\\s+)(.+)$", RegexOption.IGNORE_CASE)
-    private val noAc = Regex("\\b(?:no|without|non[- ]?)\\s*a\\s*/?\\s*c\\b|\\b(?:no|without) air conditioning\\b")
-    private val yesAc = Regex("\\b(?:with a\\s*/?\\s*c|air[- ]conditioned|with air conditioning|a/c)\\b")
-    private val acCategory = Regex("^ride a\\s*/?\\s*c$")
+    private val noAc = Regex("\\b(?:no|without|non[- ]?)\\s*a\\s*/?\\s*c\\b|\\b(?:no|without) air conditioning\\b|بغیر اے سی|اے سی نہیں")
+    private val yesAc = Regex("\\b(?:with a\\s*/?\\s*c|air[- ]conditioned|with air conditioning|a/c)\\b|اے سی والی|اے سی کے ساتھ")
     private val carDescription = Regex("\\b(cars?|sedans?)\\b")
     private val seats = Regex("\\b(?:up to )?([0-9]{1,2}) (?:seats?|passengers?)\\b")
     private val eta = Regex("^(?:eta: |arrives in |pickup in )([0-9]{1,3}) (?:min|minutes?)\\.?$")
@@ -116,7 +119,7 @@ internal object InDriveSemantics {
             val descriptions = contents.filter { it !in titles && !alternatePrice.matches(ids[it]) }
                 .flatMap { values(nodes[it]) }.map { it.lowercase(Locale.ROOT) }
             val negative = descriptions.any(noAc::containsMatchIn)
-            val positive = acCategory.matches(key) ||
+            val positive = isAcCategory(key) ||
                 descriptions.any { !noAc.containsMatchIn(it) && yesAc.containsMatchIn(it) }
             val ac = when {
                 negative && !positive -> AirConditioning.NO
@@ -125,7 +128,7 @@ internal object InDriveSemantics {
             }
             val vehicle = when {
                 key == "moto" || descriptions.any { "motorcycle" in it || "motorbike" in it } -> Vehicle.MOTORCYCLE
-                key == "mini" || acCategory.matches(key) ||
+                key in miniRideLabels || isAcCategory(key) ||
                     descriptions.any(carDescription::containsMatchIn) -> Vehicle.CAR
                 else -> Vehicle.UNKNOWN
             }

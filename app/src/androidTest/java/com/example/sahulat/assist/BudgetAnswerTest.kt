@@ -6,6 +6,8 @@ import android.os.LocaleList
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.sahulat.accessibility.ScreenBounds
+import com.example.sahulat.accessibility.ScreenNode
+import com.example.sahulat.accessibility.ScreenSnapshot
 import com.example.sahulat.guidance.AirConditioning
 import com.example.sahulat.guidance.AssistanceMode
 import com.example.sahulat.guidance.Fare
@@ -13,6 +15,7 @@ import com.example.sahulat.guidance.FareKind
 import com.example.sahulat.guidance.RideOption
 import com.example.sahulat.guidance.SemanticScreen
 import com.example.sahulat.guidance.InDriveScreen
+import com.example.sahulat.guidance.InDriveTargetResolver
 import com.example.sahulat.guidance.ScreenRecognition
 import com.example.sahulat.guidance.Vehicle
 import java.util.Locale
@@ -25,6 +28,41 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class BudgetAnswerTest {
+    @Test fun languageVariantsResolveTheSameControlAndRideCardBounds() {
+        val minus = ScreenBounds(20, 420, 68, 468)
+        val area = ScreenBounds(0, 0, 400, 800)
+        val node = ScreenNode("کرایہ کم کریں", null, null, minus, true, false, true, false,
+            null, null, true, false)
+        val controls = InDriveTargetResolver.resolve(ScreenSnapshot(1, 0, listOf(node), area), area)
+        val mini = ride("Mini", 289, Vehicle.CAR, AirConditioning.UNKNOWN)
+        val cooled = ride("Ride A/C", 347, Vehicle.CAR, AirConditioning.YES)
+            .copy(targetBounds = ScreenBounds(100, 500, 240, 620))
+        val premium = ride("Premium", 656, Vehicle.CAR, AirConditioning.UNKNOWN)
+        val screen = SemanticScreen(controls, listOf(mini, cooled, premium),
+            recognition = ScreenRecognition(InDriveScreen.FARE_SELECTION, 100))
+        fun respond(query: String): AssistAnswer {
+            val decision = requireNotNull(screenQuestion(query, screen))
+            val memory = AssistMemory(preferences = RidePreferences().applyRequest(decision))
+            return answer(decision, screen, memory, AssistanceMode.TEACH,
+                next = { error("Unexpected navigation") }, review = { error("Unexpected review") })
+        }
+        listOf("Where do I reduce the fare?", "کرایہ کم کرنے کے لیے کہاں دباؤں؟",
+            "Kiraya kam karne ke liye kahan dabaun?").forEach {
+            assertEquals(minus, respond(it).target?.let { target -> screen.controls[target]?.bounds })
+        }
+        listOf("Which ride has AC?", "اے سی والی گاڑی کون سی ہے؟", "AC wali gari konsi hai?").forEach {
+            val reply = respond(it)
+            assertEquals(cooled.targetBounds, reply.ride?.target()?.bounds)
+            assertTrue(reply.text(contextFor(Locale.forLanguageTag("ur-PK"))).contains("347"))
+        }
+        listOf("What options can I afford with 600 rupees?", "چھ سو روپے میں کون کون سی گاڑیاں ہیں؟",
+            "600 ka budget hai options batao.").forEach {
+            assertEquals(listOf(mini.assistId, cooled.assistId), respond(it).references)
+        }
+        assertEquals(listOf(mini.assistId, cooled.assistId),
+            respond("منی اور اے سی والی گاڑی میں کیا فرق ہے؟").references)
+    }
+
     @Test fun answerOnlyHasNoTargetAndDoesNotReadTheNavigationStep() {
         val prose = "Drivers can decline a lower offer. You may have to wait longer."
         val reply = answer(AssistDecision(AssistIntent.ANSWER, explanation = prose),

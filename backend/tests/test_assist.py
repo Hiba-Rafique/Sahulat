@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from main import create_app
 from providers import Provider, Router
 from schemas import AssistRequest, Decision, grounded, stated_budget, validate_decision
+from urdu_voice import UrduVoice
 
 TOKEN = "test-only-authentication-token"
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
@@ -48,6 +49,22 @@ def success(request, **updates):
 
 
 class RouterTests(unittest.IsolatedAsyncioTestCase):
+    def test_explicit_urdu_control_keeps_prose_and_recovers_the_semantic_target(self):
+        data = question()
+        data.update(language="ur-PK", query="رقم کے ساتھ جو مائنس والا بٹن ہے، وہ کس کام آتا ہے؟")
+        data["context"]["controls"] += ["DECREASE_FARE"]
+        request = AssistRequest.model_validate(data)
+        raw = Decision(answer="مائنس والا بٹن آپ کی پیشکش کم کرتا ہے۔")
+        result, _ = validate_decision(raw, request)
+        self.assertEqual(result.intent, "EXPLAIN")
+        self.assertEqual(result.target, "DECREASE_FARE")
+        self.assertEqual(result.answer, raw.answer)
+
+        data["context"]["controls"] = []
+        result, _ = validate_decision(raw, AssistRequest.model_validate(data))
+        self.assertEqual(result.intent, "ANSWER")
+        self.assertIsNone(result.target)
+
     async def route(self, transport, providers=(GEMINI, GROQ), **options):
         async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
             router = Router(providers, client, **options)
@@ -287,6 +304,33 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EndpointTests(unittest.TestCase):
+    def test_urdu_speech_is_opt_in_and_uses_a_single_prevalidated_answer(self):
+        prose = "ڈرائیور کم کرایے کی پیشکش رد کر سکتا ہے۔"
+        requested = []
+
+        async def audio(text):
+            requested.append(text)
+            return b"audio-test"
+
+        class AnswerRouter:
+            async def assist(self, _question):
+                return "ok", Decision(answer=prose)
+
+        headers = HEADERS | {"X-Sahulat-Conversation": "2"}
+        sample = question()
+        sample.update(language="ur-PK", query="اگر کرایہ کم ہو تو کیا ہو گا؟")
+        with TestClient(create_app(AnswerRouter(), token=TOKEN, guest_help=True, urdu_voice=UrduVoice(audio))) as client:
+            self.assertNotIn("speech_ticket", client.post("/assist", json=sample, headers=headers).json())
+            enabled = headers | {"X-Sahulat-Urdu-Voice": "1"}
+            response = client.post("/assist", json=sample, headers=enabled).json()
+            key = {"X-Sahulat-Speech-Ticket": response["speech_ticket"]}
+            self.assertEqual(client.post("/speech", headers=key).status_code, 404)
+            response = client.post("/speech", headers=key | HEADERS)
+            self.assertEqual(response.content, b"audio-test")
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(client.post("/speech", headers=key | HEADERS).status_code, 404)
+            self.assertEqual(requested, [prose])
+
     def test_response_version_keeps_older_apps_compatible(self):
         class AnswerRouter:
             async def assist(self, _question):

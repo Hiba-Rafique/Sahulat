@@ -2,13 +2,25 @@ package com.example.sahulat.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.MediaDataSource
+import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 internal enum class SpeechAvailability { CHECKING, ENGLISH_AND_URDU, ENGLISH_ONLY, URDU_ONLY, UNAVAILABLE }
 
@@ -25,6 +37,7 @@ internal class VoiceSpeech(
     )
 
     private val handler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val _availability = MutableStateFlow(SpeechAvailability.CHECKING)
     val availability = _availability.asStateFlow()
     private var engine: TextToSpeech? = null
@@ -41,8 +54,13 @@ internal class VoiceSpeech(
         if (message != null && preferences.automatic) speak(message)
     }
     private var nextId = 0
+    private var queuedSpeech: Pair<String, Long>? = null
     private var conversationId: String? = null
-    val conversationPlaying get() = conversationId != null || pending?.conversation == true
+    private var cloudJob: Job? = null
+    private var cloudPlayer: MediaPlayer? = null
+    private var cachedSpeech: Pair<String, ByteArray>? = null
+    val conversationPlaying get() = conversationId != null || pending?.conversation == true ||
+        cloudJob != null || cloudPlayer != null
     var paused = false
         private set
     private var closed = false
@@ -60,7 +78,13 @@ internal class VoiceSpeech(
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String) = Unit
+                override fun onStart(utteranceId: String) {
+                    val started = SystemClock.elapsedRealtime()
+                    handler.post {
+                        val queued = queuedSpeech?.takeIf { it.first == utteranceId } ?: return@post
+                        debugLog("TTS started $utteranceId latency_ms=${(started - queued.second).coerceAtLeast(0)}")
+                    }
+                }
                 override fun onDone(utteranceId: String) = finished(utteranceId, "completed")
                 @Deprecated("Android speech callback")
                 override fun onError(utteranceId: String) = finished(utteranceId, "failed")
@@ -69,6 +93,7 @@ internal class VoiceSpeech(
                 private fun finished(id: String, result: String) {
                     handler.post {
                         if (conversationId == id) conversationId = null
+                        if (queuedSpeech?.first == id) queuedSpeech = null
                         debugLog("TTS $result $id")
                     }
                 }
@@ -138,15 +163,41 @@ internal class VoiceSpeech(
 
     fun preview(render: (Context) -> String) = speak(Message(true, render))
 
-    fun sayConversation(text: String) {
+    fun sayConversation(text: String, download: (suspend () -> ByteArray?)? = null) {
         paused = false
-        cancelAutomatic()
-        speak(Message(false, { text }, conversation = true))
+        stop()
+        val message = Message(false, { text }, conversation = true)
+        if (!preferences.enabled || closed) return
+        val cached = cachedSpeech?.takeIf { it.first == text }?.second
+        if (preferences.language != VoiceLanguage.URDU || !preferences.onlineUrdu ||
+            (download == null && cached == null)) {
+            speak(message)
+            return
+        }
+        val started = SystemClock.elapsedRealtime()
+        cloudJob = scope.launch {
+            val audio = cached ?: withTimeoutOrNull(5_200) { download?.invoke() }
+            val played = audio != null && withTimeoutOrNull(1_000) {
+                playCloud(audio, message, started)
+            } == true
+            cloudJob = null
+            if (played) {
+                cachedSpeech = text to requireNotNull(audio)
+                last = message
+            } else {
+                releaseCloudPlayer()
+                cachedSpeech = null
+                debugLog("Aoede unavailable; using Android TTS")
+                speak(message)
+            }
+        }
     }
 
     fun replay(fallback: (Context) -> String) {
         paused = false
-        speak(last ?: Message(false, fallback))
+        val previous = last
+        if (previous?.conversation == true) sayConversation(previous.render(preferences.language.context(base)))
+        else speak(previous ?: Message(false, fallback))
     }
 
     fun pauseOrReplay(fallback: (Context) -> String) {
@@ -158,8 +209,12 @@ internal class VoiceSpeech(
 
     fun stop() {
         cancelAutomatic()
+        cloudJob?.cancel()
+        cloudJob = null
+        releaseCloudPlayer()
         pending = null
         conversationId = null
+        queuedSpeech = null
         engine?.stop()
     }
 
@@ -173,6 +228,7 @@ internal class VoiceSpeech(
         cancelAutomatic()
         pending = null
         last = null
+        cachedSpeech = null
     }
 
     fun cancelAutomatic() {
@@ -186,10 +242,83 @@ internal class VoiceSpeech(
         clear()
         engine?.shutdown()
         engine = null
+        scope.cancel()
+    }
+
+    private suspend fun playCloud(bytes: ByteArray, message: Message, started: Long): Boolean =
+        suspendCancellableCoroutine { completion ->
+            val player = try {
+                MediaPlayer()
+            } catch (_: RuntimeException) {
+                completion.resume(false)
+                return@suspendCancellableCoroutine
+            }
+            cloudPlayer = player
+            completion.invokeOnCancellation { if (cloudPlayer === player) releaseCloudPlayer() }
+            try {
+                player.setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                player.setDataSource(object : MediaDataSource() {
+                    override fun getSize() = bytes.size.toLong()
+                    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                        if (position >= bytes.size) return -1
+                        val count = minOf(size, bytes.size - position.toInt())
+                        bytes.copyInto(buffer, offset, position.toInt(), position.toInt() + count)
+                        return count
+                    }
+                    override fun close() = Unit
+                })
+                player.setOnPreparedListener {
+                    if (!completion.isActive || cloudPlayer !== player) return@setOnPreparedListener
+                    try {
+                        player.playbackParams = player.playbackParams.setSpeed(preferences.speed)
+                        player.start()
+                        debugLog("Aoede started latency_ms=${SystemClock.elapsedRealtime() - started}")
+                        completion.resume(true)
+                    } catch (_: RuntimeException) {
+                        releaseCloudPlayer()
+                        completion.resume(false)
+                    }
+                }
+                player.setOnCompletionListener {
+                    if (cloudPlayer === player) {
+                        releaseCloudPlayer()
+                        debugLog("Aoede completed")
+                    }
+                }
+                player.setOnErrorListener { _, _, _ ->
+                    if (cloudPlayer === player) {
+                        releaseCloudPlayer()
+                        if (completion.isActive) completion.resume(false)
+                        else if (!closed) {
+                            cachedSpeech = null
+                            debugLog("Aoede playback failed; using Android TTS")
+                            speak(message)
+                        }
+                    }
+                    true
+                }
+                player.prepareAsync()
+            } catch (_: Exception) {
+                if (cloudPlayer === player) releaseCloudPlayer()
+                if (completion.isActive) completion.resume(false)
+            }
+        }
+
+    private fun releaseCloudPlayer() {
+        val player = cloudPlayer
+        cloudPlayer = null
+        player?.release()
     }
 
     private fun speak(message: Message) {
         if (closed || (!message.sample && (!preferences.enabled || paused))) return
+        if (cloudJob != null || cloudPlayer != null) {
+            cloudJob?.cancel()
+            cloudJob = null
+            releaseCloudPlayer()
+        }
         if (_availability.value == SpeechAvailability.CHECKING) {
             pending = message
             return
@@ -201,7 +330,9 @@ internal class VoiceSpeech(
         if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return
         tts.setSpeechRate(preferences.speed)
         // Format the entire message in the voice's language, including any English fallback.
-        val text = message.render(language.context(base)).take(TextToSpeech.getMaxSpeechInputLength())
+        val displayed = message.render(language.context(base))
+        val text = (if (language == VoiceLanguage.URDU) prepareUrduSpeech(displayed) else displayed)
+            .take(TextToSpeech.getMaxSpeechInputLength())
         if (text.isBlank()) return
         val kind = when {
             message.sample -> "preview"
@@ -209,12 +340,14 @@ internal class VoiceSpeech(
             else -> "guidance"
         }
         val id = "$kind ${language.tag} #${++nextId}"
+        queuedSpeech = id to SystemClock.elapsedRealtime()
         if (message.sample) debugLog("TTS preview voice ${voice.locale.toLanguageTag()}")
         if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
             conversationId = id.takeIf { message.conversation }
             if (!message.sample) last = message.copy(onQueued = {})
             message.onQueued()
         } else {
+            queuedSpeech = null
             debugLog("TTS rejected $id")
         }
     }

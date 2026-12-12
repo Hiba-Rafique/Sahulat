@@ -8,6 +8,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.UUID
@@ -18,6 +19,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 internal data class AssistReply(
     val outcome: String, val decision: AssistDecision? = null, val conversation: Boolean = false,
+    val speechTicket: String? = null,
 )
 
 internal class AssistClient {
@@ -34,6 +36,7 @@ internal class AssistClient {
         screen: AssistContext,
         memory: AssistMemory,
         log: (String) -> Unit,
+        onlineUrdu: Boolean = false,
     ): AssistReply = suspendCancellableCoroutine { continuation ->
         val requestId = UUID.randomUUID().toString()
         val activeConnection = AtomicReference<HttpURLConnection?>()
@@ -54,6 +57,7 @@ internal class AssistClient {
                         connection.doOutput = true
                         connection.setRequestProperty("Content-Type", "application/json")
                         connection.setRequestProperty("X-Sahulat-Conversation", "2")
+                        if (onlineUrdu) connection.setRequestProperty("X-Sahulat-Urdu-Voice", "1")
                         settings.token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
                         val bytes = body.toString().toByteArray(Charsets.UTF_8)
                         connection.setFixedLengthStreamingMode(bytes.size)
@@ -107,6 +111,48 @@ internal class AssistClient {
             Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { activeConnection.get()?.disconnect() })
         }
     }
+
+    suspend fun fetchSpeech(settings: AssistSettings.Connection, ticket: String): ByteArray? =
+        suspendCancellableCoroutine { continuation ->
+            val active = AtomicReference<HttpURLConnection?>()
+            val future = executor.submit {
+                val audio = try {
+                    val connection = URI(settings.url + "/speech").toURL().openConnection() as HttpURLConnection
+                    active.set(connection)
+                    try {
+                        if (!continuation.isActive) throw IOException()
+                        connection.requestMethod = "POST"
+                        connection.instanceFollowRedirects = false
+                        connection.connectTimeout = 1_800
+                        connection.readTimeout = 5_000
+                        connection.setRequestProperty("X-Sahulat-Speech-Ticket", ticket)
+                        settings.token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+                        if (connection.responseCode != 200 || connection.contentType != "audio/wav") null
+                        else connection.inputStream.use { stream ->
+                            val result = ByteArrayOutputStream()
+                            val chunk = ByteArray(8192)
+                            while (true) {
+                                val count = stream.read(chunk)
+                                if (count < 0) break
+                                if (result.size() + count > 768_000) throw IOException()
+                                result.write(chunk, 0, count)
+                            }
+                            result.toByteArray().takeIf { it.size > 44 && it.decodeToString(0, 4) == "RIFF" }
+                        }
+                    } finally {
+                        active.compareAndSet(connection, null)
+                        connection.disconnect()
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (continuation.isActive) continuation.resume(audio)
+            }
+            continuation.invokeOnCancellation {
+                future.cancel(true)
+                Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { active.get()?.disconnect() })
+            }
+        }
 
     fun close() { executor.shutdownNow() }
 
@@ -174,7 +220,8 @@ internal class AssistClient {
                     value.opt("pause_guidance") == true,
                     value.opt("consider_without_ac") == true,
                 )
-                if (decision.grounded(screen, query)) AssistReply(outcome, decision, value.has("answer"))
+                val ticket = (json.opt("speech_ticket") as? String)?.takeIf { speechTicket.matches(it) }
+                if (decision.grounded(screen, query)) AssistReply(outcome, decision, value.has("answer"), ticket)
                 else AssistReply("invalid")
             }
             else -> AssistReply("invalid")
@@ -191,5 +238,6 @@ internal class AssistClient {
         val decisionKeys = setOf("intent", "goal", "budget_pkr", "clear_budget", "vehicle", "ac_required",
             "target", "rides", "cheaper_alternative", "clarification")
         val optionalDecisionKeys = setOf("answer", "pause_guidance", "consider_without_ac")
+        val speechTicket = Regex("[A-Za-z0-9_-]{32}")
     }
 }

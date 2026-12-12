@@ -256,4 +256,16 @@
     <string name="ai_urdu_read_only">Install an Urdu voice to hear this answer.</string>
     <string name="ai_remember_budget">I’ll remember your %1$d rupee limit.</string>
     <string name="ai_remember_preference">I’ll keep that in mind when comparing rides.</string>
+    <string name="ai_no_confirmed_ac">I can’t confirm which of these cars has AC.</string>
+    <string name="ai_ac_lookup">%1$s has AC.</string>
+    <string name="ai_use_minus">Use the minus button beside the fare to lower your offer.</string>
+    <string name="ai_use_plus">Use the plus button beside the fare to raise your offer.</string>
+    <string name="ai_use_payment">Open Payment method and look for Cash.</string>
+    <string name="ai_where_fare_control">The plus and minus buttons are beside the fare on the fare screen.</string>
+    <string name="ai_where_payment">Look for Payment method on the ride details screen.</string>
+    <string name="ai_where_control">I don’t see that button on this screen. Ask again when you reach the relevant screen.</string>
+    <string name="ai_comparison_no_ac">%1$s is listed without AC.</string>
+    <string name="ai_comparison_ac_unknown">I can’t confirm AC in %1$s.</string>
+    <string name="voice_online_urdu">Online Urdu voice (Aoede)</string>
+    <string name="voice_online_urdu_note">Uses online help for eligible answers. Other instructions use this phone’s voice.</string>
 </resources>

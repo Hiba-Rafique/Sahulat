@@ -218,8 +218,8 @@
     <string name="ai_clarify_vehicle">آپ کو گاڑی چاہیے، موٹر سائیکل، یا دونوں میں سے کوئی بھی؟</string>
     <string name="ai_clarify_ac">کیا آپ کو اے سی چاہیے؟</string>
     <string name="ai_clarify_reference">آپ کس سواری یا بٹن کی بات کر رہے ہیں؟</string>
-    <string name="ai_within_budget">%1$s۔ یہ آپ کے %2$d روپے کے بجٹ میں ہے۔</string>
-    <string name="ai_over_budget">%1$s۔ یہ آپ کے %2$d روپے کے بجٹ سے زیادہ ہے۔</string>
+    <string name="ai_within_budget">%1$s۔ یہ گاڑی آپ کے %2$d روپے کے بجٹ میں آتی ہے۔</string>
+    <string name="ai_over_budget">%1$s۔ یہ گاڑی آپ کے %2$d روپے کے بجٹ سے مہنگی ہے۔</string>
     <string name="ai_estimate">اسکرین پر اندازاً %1$s ہے۔ آخری کرایہ مختلف ہو سکتا ہے۔</string>
     <string name="ai_payment_card">ادائیگی کے لیے کارڈ دکھایا گیا ہے۔</string>
     <string name="ai_payment_digital">ادائیگی کا ڈیجیٹل طریقہ دکھایا گیا ہے۔</string>
@@ -257,4 +257,16 @@
     <string name="ai_urdu_read_only">یہ جواب سننے کے لیے اردو آواز انسٹال کریں۔</string>
     <string name="ai_remember_budget">میں یاد رکھوں گا کہ آپ %1$d روپے تک خرچ کرنا چاہتے ہیں۔</string>
     <string name="ai_remember_preference">سواریوں کا موازنہ کرتے وقت میں یہ بات یاد رکھوں گا۔</string>
+    <string name="ai_no_confirmed_ac">یہاں کسی گاڑی کا اے سی پکا معلوم نہیں ہو رہا۔</string>
+    <string name="ai_ac_lookup">%1$s میں اے سی ہے۔</string>
+    <string name="ai_use_minus">کرایہ کم کرنے کے لیے رقم کے پاس مائنس والا بٹن دبائیں۔</string>
+    <string name="ai_use_plus">کرایہ بڑھانے کے لیے رقم کے پاس پلس والا بٹن دبائیں۔</string>
+    <string name="ai_use_payment">ادائیگی والا بٹن کھولیں اور کیش دیکھیں۔</string>
+    <string name="ai_where_fare_control">کرایے والی اسکرین پر رقم کے پاس پلس اور مائنس کے بٹن ہیں۔</string>
+    <string name="ai_where_payment">سواری کی تفصیل میں ادائیگی والا بٹن دیکھیں۔</string>
+    <string name="ai_where_control">یہ بٹن ابھی نظر نہیں آ رہا۔ جب اس والی اسکرین پر ہوں تو دوبارہ پوچھیں۔</string>
+    <string name="ai_comparison_no_ac">%1$s میں اے سی نہیں ہے۔</string>
+    <string name="ai_comparison_ac_unknown">%1$s میں اے سی ہے یا نہیں، یہ معلوم نہیں۔</string>
+    <string name="voice_online_urdu">آن لائن اردو آواز (Aoede)</string>
+    <string name="voice_online_urdu_note">یہ آواز آن لائن جواب سناتی ہے۔ باقی ہدایات کے لیے فون کی آواز استعمال ہوگی۔</string>
 </resources>

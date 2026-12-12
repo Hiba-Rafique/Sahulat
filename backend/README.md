@@ -4,6 +4,12 @@ Sahulat handles explicit guidance controls locally. With online help enabled, it
 
 The current Android build requests the conversational format with the `X-Sahulat-Conversation: 2` header. For a deployed test, update the Render service and install the new debug APK. Requests from older Android builds still receive the earlier response format.
 
+## Optional Urdu voice
+
+To offer Aoede for eligible online Urdu answers, set `SAHULAT_URDU_TTS=true` on a backend with the existing `GEMINI_API_KEY`. Use a Gemini free-tier project to test without paid usage. The flag is off by default. In Sahulat, choose **Urdu** and enable **Online Urdu voice (Aoede)** in Voice settings. Android speech handles local instructions, fare amounts, and cloud failures.
+
+The speech request can only refer to a short, previously validated Urdu answer. The backend issues an expiring, single-use ticket when the user opts in. The phone keeps the current answer’s audio in memory for replay.
+
 ## Run locally on Windows
 
 From the project root in PowerShell:

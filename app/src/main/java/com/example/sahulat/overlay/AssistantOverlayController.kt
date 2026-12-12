@@ -44,6 +44,7 @@ import com.example.sahulat.assist.offlineDecision
 import com.example.sahulat.assist.rideGap
 import com.example.sahulat.assist.referencedFare
 import com.example.sahulat.assist.spokenControl
+import com.example.sahulat.assist.screenQuestion
 import com.example.sahulat.accessibility.ScreenBounds
 import com.example.sahulat.accessibility.ScreenSnapshot
 import com.example.sahulat.guidance.AssistanceMode
@@ -145,14 +146,14 @@ internal class AssistantOverlayController(
     private var onlineRide: String? = null
     private var answerRides = emptyList<String>()
     private var onlineReply = false
-    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (voicePreferences.language != language) {
             language = voicePreferences.language
             uiContext = language.context(service)
             hide()
             requestCapture()
         }
-        if (!voicePreferences.enabled) speech.stop()
+        if (!voicePreferences.enabled || key == "online_urdu" && !voicePreferences.onlineUrdu) speech.stop()
         updatePanel()
     }
 
@@ -693,6 +694,11 @@ internal class AssistantOverlayController(
         cancelAssist()
         conversation.begin()
         val screen = assistContext ?: return
+        screenQuestion(question.text, context)?.let { decision ->
+            debugLog("help route=local reason=screen_question intent=${decision.intent} target=${decision.target}")
+            presentDecision(decision)
+            return
+        }
         val destination = localIntent(question.text) as? VoiceIntent.Destination
         if (destination != null) {
             requestedDestination = destination.name
@@ -714,7 +720,8 @@ internal class AssistantOverlayController(
         onlineStatus = R.string.ai_understanding
         assistJob = assistScope.launch {
             val reply = withTimeoutOrNull(16_000) {
-                assistClient.ask(connection, question.text, languageTag, sessionId, version, screen, memory, debugLog)
+                assistClient.ask(connection, question.text, languageTag, sessionId, version, screen, memory, debugLog,
+                    onlineUrdu = language == VoiceLanguage.URDU && voicePreferences.enabled && voicePreferences.onlineUrdu)
             }
             if (generation != voiceGeneration || assistSessionId != sessionId || language.tag != languageTag) return@launch
             assistJob = null
@@ -722,6 +729,9 @@ internal class AssistantOverlayController(
             when {
                 reply?.decision != null -> {
                     val decision = reply.decision
+                    val download: (suspend () -> ByteArray?)? = reply.speechTicket?.let { ticket ->
+                        suspend { assistClient.fetchSpeech(connection, ticket) }
+                    }
                     debugLog("help response=validated intent=${decision.intent} prose=${decision.explanation != null}")
                     when {
                         decision.intent == AssistIntent.GUIDE && !reply.conversation ->
@@ -733,10 +743,10 @@ internal class AssistantOverlayController(
                             val text = decision.explanation
                             if (text != null) {
                                 assistMemory = assistMemory.copy(previousAnswer = text)
-                                showConversationAnswer(text)
+                                showConversationAnswer(text, download = download)
                             } else showAssistMessage(R.string.ai_recheck_ride)
                         }
-                        else -> presentDecision(decision)
+                        else -> presentDecision(decision, download)
                     }
                 }
                 reply?.outcome == "refused" -> showAssistMessage(R.string.ai_refused)
@@ -767,7 +777,7 @@ internal class AssistantOverlayController(
         showAssistMessage(notice ?: R.string.ai_local_only)
     }
 
-    private fun presentDecision(decision: AssistDecision) {
+    private fun presentDecision(decision: AssistDecision, download: (suspend () -> ByteArray?)? = null) {
         val navigates = decision.intent == AssistIntent.GUIDE
         if (decision.pauseGuidance) session.pause()
         assistMemory = assistMemory.copy(
@@ -800,7 +810,10 @@ internal class AssistantOverlayController(
             lastRecommendation = recommended?.assistId ?: assistMemory.lastRecommendation,
         )
         onlineRide = result.ride?.assistId?.takeIf {
-            decision.intent in setOf(AssistIntent.RECOMMEND, AssistIntent.WHY_RECOMMEND)
+            decision.intent in setOf(AssistIntent.RECOMMEND, AssistIntent.WHY_RECOMMEND) ||
+                result.references.size == 1 && decision.intent in setOf(
+                    AssistIntent.AC_LOOKUP, AssistIntent.FARE, AssistIntent.COMFORT, AssistIntent.OPTIONS,
+                )
         }
         answerRides = result.references
         voiceFocus = result.target.takeUnless { navigates }
@@ -811,18 +824,35 @@ internal class AssistantOverlayController(
             voiceReply = result.text
             speech.say(automaticSpeechKey(cue?.target), resume = true, render = result.text)
             showAssistPanel()
-        } else showConversationAnswer(result.text(uiContext), target)
+        } else {
+            val location = when {
+                target != null -> null
+                result.target != null -> when (result.target) {
+                    GuidanceTarget.DECREASE_FARE, GuidanceTarget.INCREASE_FARE -> R.string.ai_where_fare_control
+                    GuidanceTarget.PAYMENT -> R.string.ai_where_payment
+                    else -> R.string.ai_where_control
+                }
+                result.references.any { id -> context.options.any { it.assistId == id && it.targetBounds == null } } ->
+                    R.string.panel_scroll_ride
+                else -> null
+            }
+            val text = result.text(uiContext)
+            val displayed = if (location == null) text else "$text ${uiContext.getString(location)}"
+            showConversationAnswer(displayed, target, download.takeIf { displayed == decision.explanation })
+        }
     }
 
     private fun showAssistMessage(message: Int) = showConversationAnswer(uiContext.getString(message))
 
-    private fun showConversationAnswer(text: String, target: ResolvedTarget? = null) {
+    private fun showConversationAnswer(
+        text: String, target: ResolvedTarget? = null, download: (suspend () -> ByteArray?)? = null,
+    ) {
         conversation.answered()
         onlineReply = true
         voiceReply = { text }
         if (target != null) showHighlight(target, emphasize = true) else clearHighlight(animate = false)
-        speech.sayConversation(text)
         showAssistPanel()
+        speech.sayConversation(text, download)
     }
 
     private fun showAssistPanel() {

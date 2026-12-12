@@ -272,7 +272,7 @@ internal class AssistantPanel(
             return
         }
         body.addSpaced(status)
-        if (state.answerRides.size > 1) {
+        if (state.answerRides.isNotEmpty()) {
             val cards = state.answerRides.take(2).mapNotNull { id -> state.fares.firstOrNull { it.id == id } }
                 .map { fare ->
                     infoCard(if (fare.vehicle == Vehicle.MOTORCYCLE) AssistantIcon.MOTO else AssistantIcon.CAR,
@@ -280,6 +280,9 @@ internal class AssistantPanel(
                 }
             if (cards.size == 2 && sideBySide) body.addSpaced(pair(cards[0], cards[1]))
             else cards.forEach { body.addSpaced(it) }
+            if (state.answerRides.size > 2) {
+                body.addSpaced(button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) })
+            }
         }
         body.addSpaced(button(context.getString(R.string.ai_ask), AssistantIcon.MIC, primary = true, onClick = onSpeak))
         when {

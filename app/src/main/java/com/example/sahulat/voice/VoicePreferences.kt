@@ -28,6 +28,10 @@ internal class VoicePreferences(context: Context) {
     var automatic: Boolean
         get() = storage.getBoolean("automatic", true)
         set(value) { storage.edit().putBoolean("automatic", value).apply() }
+
+    var onlineUrdu: Boolean
+        get() = storage.getBoolean("online_urdu", false)
+        set(value) { storage.edit().putBoolean("online_urdu", value).apply() }
     var speed: Float
         get() = storage.getFloat("speed", 0.9f)
         set(value) { storage.edit().putFloat("speed", value.coerceIn(0.7f, 1.2f)).apply() }
