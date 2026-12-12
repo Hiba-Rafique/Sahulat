@@ -10,11 +10,16 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.LruCache
+import com.example.sahulat.assist.mayShareQuery
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -27,12 +32,16 @@ internal enum class SpeechAvailability { CHECKING, ENGLISH_AND_URDU, ENGLISH_ONL
 internal class VoiceSpeech(
     private val base: Context,
     private val preferences: VoicePreferences,
+    private val onlineVoice: (suspend (String) -> ByteArray?)? = null,
     private val debugLog: (String) -> Unit,
 ) {
     private data class Message(
         val sample: Boolean,
         val render: (Context) -> String,
         val conversation: Boolean = false,
+        val share: Boolean = true,
+        val cache: Boolean = false,
+        val automaticKey: Any? = null,
         val onQueued: () -> Unit = {},
     )
 
@@ -58,9 +67,15 @@ internal class VoiceSpeech(
     private var conversationId: String? = null
     private var cloudJob: Job? = null
     private var cloudPlayer: MediaPlayer? = null
-    private var cachedSpeech: Pair<String, ByteArray>? = null
+    private var cloudConversation = false
+    private var cloudAutomaticKey: Any? = null
+    private val replayAudio = mutableMapOf<String, ByteArray>()
+    private var replayText: String? = null
+    private val cache = object : LruCache<String, ByteArray>(2_000_000) {
+        override fun sizeOf(key: String, value: ByteArray) = value.size
+    }
     val conversationPlaying get() = conversationId != null || pending?.conversation == true ||
-        cloudJob != null || cloudPlayer != null
+        cloudConversation
     var paused = false
         private set
     private var closed = false
@@ -135,13 +150,18 @@ internal class VoiceSpeech(
         }
     }
 
-    fun automatic(key: Any?, onQueued: () -> Unit = {}, render: (Context) -> String) {
+    fun automatic(key: Any?, onQueued: () -> Unit = {}, share: Boolean = true,
+                  cache: Boolean = false, render: (Context) -> String) {
+        cloudAutomaticKey?.takeIf { it != key }?.let { obsolete ->
+            cancelCloud()
+            if (lastAutomaticKey == obsolete) lastAutomaticKey = null
+        }
         if (key == null || key == lastAutomaticKey || !preferences.enabled || !preferences.automatic || paused ||
             conversationPlaying) {
             cancelAutomatic()
             return
         }
-        val message = Message(false, render) {
+        val message = Message(false, render, share = share, cache = cache, automaticKey = key) {
             lastAutomaticKey = key
             onQueued()
         }
@@ -153,55 +173,29 @@ internal class VoiceSpeech(
         scheduledMessage = message
     }
 
-    fun say(automaticKey: Any? = null, resume: Boolean = false, render: (Context) -> String) {
+    fun say(automaticKey: Any? = null, resume: Boolean = false, share: Boolean = true, render: (Context) -> String) {
         if (resume) paused = false
         cancelAutomatic()
-        speak(Message(false, render) {
+        speak(Message(false, render, share = share) {
             if (automaticKey != null) lastAutomaticKey = automaticKey
         })
     }
 
-    fun preview(render: (Context) -> String) = speak(Message(true, render))
+    fun preview(render: (Context) -> String) = speak(Message(true, render, cache = true))
 
-    fun sayConversation(text: String, download: (suspend () -> ByteArray?)? = null) {
+    fun sayConversation(text: String, share: Boolean = true) {
         paused = false
         stop()
-        val message = Message(false, { text }, conversation = true)
-        if (!preferences.enabled || closed) return
-        val cached = cachedSpeech?.takeIf { it.first == text }?.second
-        if (preferences.language != VoiceLanguage.URDU || !preferences.onlineUrdu ||
-            (download == null && cached == null)) {
-            speak(message)
-            return
-        }
-        val started = SystemClock.elapsedRealtime()
-        cloudJob = scope.launch {
-            val audio = cached ?: withTimeoutOrNull(5_200) { download?.invoke() }
-            val played = audio != null && withTimeoutOrNull(1_000) {
-                playCloud(audio, message, started)
-            } == true
-            cloudJob = null
-            if (played) {
-                cachedSpeech = text to requireNotNull(audio)
-                last = message
-            } else {
-                releaseCloudPlayer()
-                cachedSpeech = null
-                debugLog("Aoede unavailable; using Android TTS")
-                speak(message)
-            }
-        }
+        speak(Message(false, { text }, conversation = true, share = share))
     }
 
-    fun replay(fallback: (Context) -> String) {
+    fun replay(share: Boolean = true, fallback: (Context) -> String) {
         paused = false
-        val previous = last
-        if (previous?.conversation == true) sayConversation(previous.render(preferences.language.context(base)))
-        else speak(previous ?: Message(false, fallback))
+        speak(last ?: Message(false, fallback, share = share))
     }
 
-    fun pauseOrReplay(fallback: (Context) -> String) {
-        if (paused) replay(fallback) else {
+    fun pauseOrReplay(share: Boolean = true, fallback: (Context) -> String) {
+        if (paused) replay(share, fallback) else {
             paused = true
             stop()
         }
@@ -209,9 +203,7 @@ internal class VoiceSpeech(
 
     fun stop() {
         cancelAutomatic()
-        cloudJob?.cancel()
-        cloudJob = null
-        releaseCloudPlayer()
+        cancelCloud()
         pending = null
         conversationId = null
         queuedSpeech = null
@@ -226,9 +218,11 @@ internal class VoiceSpeech(
 
     fun invalidateReplay() {
         cancelAutomatic()
+        if (!cloudConversation) cancelCloud()
         pending = null
         last = null
-        cachedSpeech = null
+        replayAudio.clear()
+        replayText = null
     }
 
     fun cancelAutomatic() {
@@ -245,7 +239,7 @@ internal class VoiceSpeech(
         scope.cancel()
     }
 
-    private suspend fun playCloud(bytes: ByteArray, message: Message, started: Long): Boolean =
+    private suspend fun playCloud(bytes: ByteArray, ended: CompletableDeferred<Boolean>, started: Long): Boolean =
         suspendCancellableCoroutine { completion ->
             val player = try {
                 MediaPlayer()
@@ -284,6 +278,7 @@ internal class VoiceSpeech(
                 player.setOnCompletionListener {
                     if (cloudPlayer === player) {
                         releaseCloudPlayer()
+                        ended.complete(true)
                         debugLog("Aoede completed")
                     }
                 }
@@ -291,11 +286,7 @@ internal class VoiceSpeech(
                     if (cloudPlayer === player) {
                         releaseCloudPlayer()
                         if (completion.isActive) completion.resume(false)
-                        else if (!closed) {
-                            cachedSpeech = null
-                            debugLog("Aoede playback failed; using Android TTS")
-                            speak(message)
-                        }
+                        else ended.complete(false)
                     }
                     true
                 }
@@ -312,19 +303,81 @@ internal class VoiceSpeech(
         player?.release()
     }
 
+    private fun cancelCloud() {
+        cloudJob?.cancel()
+        cloudJob = null
+        cloudConversation = false
+        cloudAutomaticKey = null
+        releaseCloudPlayer()
+    }
+
     private fun speak(message: Message) {
         if (closed || (!message.sample && (!preferences.enabled || paused))) return
-        if (cloudJob != null || cloudPlayer != null) {
-            cloudJob?.cancel()
-            cloudJob = null
-            releaseCloudPlayer()
-        }
-        if (_availability.value == SpeechAvailability.CHECKING) {
-            pending = message
+        val preferred = preferences.language
+        val display = message.render(preferred.context(base))
+        val language = speechLanguage(display, preferred)
+        cancelCloud()
+        if (onlineVoice == null || language != VoiceLanguage.URDU || !preferences.onlineUrdu ||
+            !message.share || !mayShareQuery(display)) {
+            speakLocal(message, language)
             return
         }
-        val requested = preferences.language
-        val language = if (requested in voices || message.conversation) requested else VoiceLanguage.ENGLISH
+        pending = null
+        engine?.stop()
+        queuedSpeech = null
+        conversationId = null
+        cloudConversation = message.conversation
+        cloudAutomaticKey = message.automaticKey
+        if (!message.sample) last = message.copy(onQueued = {})
+        if (replayText != display) replayAudio.clear()
+        replayText = display
+        val parts = urduSpeechParts(prepareUrduSpeech(display))
+        val started = SystemClock.elapsedRealtime()
+        message.onQueued()
+        cloudJob = scope.launch {
+            val remaining = playParts(parts, message.cache, started)
+            cloudJob = null
+            cloudConversation = false
+            cloudAutomaticKey = null
+            releaseCloudPlayer()
+            if (remaining < parts.size) {
+                debugLog("Aoede unavailable; using Android TTS")
+                val unread = parts.drop(remaining).joinToString(" ")
+                speakLocal(message.copy(render = { unread }, onQueued = {}), VoiceLanguage.URDU)
+                if (!message.sample) last = message.copy(onQueued = {})
+            }
+        }
+    }
+
+    private suspend fun playParts(parts: List<String>, cacheable: Boolean, started: Long): Int = coroutineScope {
+        fun fetch(part: String) = async {
+            replayAudio[part] ?: cache[part] ?: withTimeoutOrNull(5_200) { onlineVoice?.invoke(part) }
+        }
+        var next = parts.firstOrNull()?.let(::fetch)
+        for ((index, part) in parts.withIndex()) {
+            val audio = next?.await() ?: return@coroutineScope index
+            replayAudio[part] = audio
+            next = parts.getOrNull(index + 1)?.let(::fetch)
+            val ended = CompletableDeferred<Boolean>()
+            val played = withTimeoutOrNull(1_000) { playCloud(audio, ended, started) } == true &&
+                withTimeoutOrNull(30_000) { ended.await() } == true
+            if (!played) {
+                next?.cancel()
+                replayAudio.remove(part)
+                cache.remove(part)
+                return@coroutineScope index
+            }
+            if (cacheable) cache.put(part, audio)
+        }
+        parts.size
+    }
+
+    private fun speakLocal(message: Message, playbackLanguage: VoiceLanguage) {
+        if (_availability.value == SpeechAvailability.CHECKING) {
+            pending = message.copy(share = false)
+            return
+        }
+        val language = playbackLanguage
         val voice = voices[language] ?: return
         val tts = engine ?: return
         if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return

@@ -48,6 +48,7 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
             app.state.guest_recent = deque()
             app.state.active = asyncio.Semaphore(concurrency)
             app.state.urdu_voice = urdu_voice if urdu_voice is not None else configured_voice(client)
+            app.state.recent_speech = deque()
             yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -84,6 +85,38 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
         if len(key) != 32:
             raise HTTPException(404, "Speech unavailable")
         wav = await while_connected(request, app.state.urdu_voice.fetch(key, guest=guest))
+        if wav is None:
+            raise HTTPException(404, "Speech unavailable")
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    @app.post("/speech/urdu")
+    async def urdu_instruction(request: Request):
+        guest = not authorized(request)
+        if guest and not app.state.guest_help:
+            raise HTTPException(401, "Unauthorized")
+        now = time.monotonic()
+        recent = app.state.recent_speech
+        while recent and recent[0][0] <= now - 600:
+            recent.popleft()
+        source = request.client.host if request.client else ""
+        if len(recent) >= 180 or (guest and sum(
+            host == source and timestamp > now - 600 for timestamp, host in recent
+        ) >= 24):
+            raise HTTPException(429, "Speech limit", headers={"Retry-After": "60"})
+        recent.append((now, source))
+        raw = bytearray()
+
+        async def read():
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw) > 1280:
+                    raise HTTPException(413, "Speech request too large")
+        try:
+            await asyncio.wait_for(read(), 2)
+            text = raw.decode("utf-8").strip()
+        except (TimeoutError, UnicodeError):
+            raise HTTPException(422, "Invalid speech request") from None
+        wav = await while_connected(request, app.state.urdu_voice.speak(text))
         if wav is None:
             raise HTTPException(404, "Speech unavailable")
         return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})

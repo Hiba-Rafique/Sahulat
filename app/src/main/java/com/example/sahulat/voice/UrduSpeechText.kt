@@ -26,6 +26,29 @@ private val spokenAbbreviations = mapOf(
     Regex("""(?i)\bmini\b""") to "منی",
 )
 
+internal fun speechLanguage(text: String, preferred: VoiceLanguage): VoiceLanguage {
+    val letters = text.count(Char::isLetter)
+    if (letters == 0) return preferred
+    val urdu = text.count { it.isLetter() && it in '\u0600'..'\u06ff' }
+    return if (urdu * 2 >= letters) VoiceLanguage.URDU else VoiceLanguage.ENGLISH
+}
+
+internal fun urduSpeechParts(text: String, limit: Int = 160): List<String> {
+    val parts = mutableListOf<String>()
+    var rest = text.trim()
+    while (rest.length > limit) {
+        val boundary = rest.take(limit + 1).lastIndexOf(' ')
+        val end = if (boundary > 0) {
+            val punctuation = rest.take(boundary).indexOfLast { it in "۔؟.!?؛" }
+            if (punctuation >= limit / 2) punctuation + 1 else boundary
+        } else limit
+        parts += rest.take(end).trim()
+        rest = rest.substring(end).trimStart()
+    }
+    if (rest.isNotEmpty()) parts += rest
+    return parts
+}
+
 internal fun prepareUrduSpeech(displayed: String): String {
     val numbers = spokenNumbers.replace(displayed) { match ->
         val (_, prefixed, suffixed, _, standalone) = match.destructured

@@ -160,7 +160,7 @@
     <string name="voice_both_available">فون میں انگریزی اور اردو آواز موجود ہے۔</string>
     <string name="voice_english_available">فون میں انگریزی آواز موجود ہے۔</string>
     <string name="voice_urdu_available">فون میں اردو آواز موجود ہے۔</string>
-    <string name="voice_urdu_fallback">اسکرین اردو میں رہے گی۔ اردو آواز موجود نہیں، اس لیے انگریزی آواز سنائی دے گی۔</string>
+    <string name="voice_urdu_fallback">انٹرنیٹ کے بغیر سننے کے لیے فون پر اردو آواز انسٹال کریں۔</string>
     <string name="voice_output_unavailable">اس زبان میں آواز دستیاب نہیں۔ اسکرین سے رہنمائی لیں۔</string>
     <string name="voice_replay">دوبارہ سنیں</string>
     <string name="voice_pause_speech">آواز روکیں</string>
@@ -182,7 +182,7 @@
     <string name="voice_install_unavailable">اردو آواز ڈاؤن لوڈ کرنے کے لیے فون کی آواز پڑھنے والی ترتیبات دیکھیں۔</string>
     <string name="ai_settings">آن لائن مدد</string>
     <string name="ai_consent_title">آن لائن مدد استعمال کریں؟</string>
-    <string name="ai_consent">کچھ سوالوں کے لیے سہولت آپ کے الفاظ، سامنے کے کرایے اور سواری کی پسند آن لائن اے آئی کو بھیجتی ہے۔ نام، پتا یا فون نمبر نہ بتائیں۔</string>
+    <string name="ai_consent">آن لائن مدد میں آپ کا سوال، سامنے کے کرایے اور سواری کی پسند اے آئی کو بھیجی جا سکتی ہے۔ اردو آواز کے لیے وہ الفاظ بھیجے جاتے ہیں جو سنانے ہیں۔ نام، پتا یا فون نمبر نہ بتائیں۔</string>
     <string name="ai_enable">ہاں، آن لائن مدد لیں</string>
     <string name="ai_turn_off">نہیں، آف لائن رہیں</string>
     <string name="ai_access_denied">اس فون پر آن لائن مدد دستیاب نہیں۔</string>
@@ -254,7 +254,7 @@
     <string name="ai_edit_question">میری بات درست کریں</string>
     <string name="ai_no_live_prices">جب سواریاں اسکرین پر نظر آئیں گی تو میں ان کے کرائے بتا سکوں گا۔</string>
     <string name="ai_recheck_ride">دیکھتے ہوئے سواری کی تفصیل بدل گئی۔ دوبارہ پوچھیں، میں اسکرین پر موجود نئی تفصیل دیکھوں گا۔</string>
-    <string name="ai_urdu_read_only">یہ جواب سننے کے لیے اردو آواز انسٹال کریں۔</string>
+    <string name="ai_urdu_read_only">انٹرنیٹ کے بغیر جواب سننے کے لیے فون پر اردو آواز انسٹال کریں۔</string>
     <string name="ai_remember_budget">میں یاد رکھوں گا کہ آپ %1$d روپے تک خرچ کرنا چاہتے ہیں۔</string>
     <string name="ai_remember_preference">سواریوں کا موازنہ کرتے وقت میں یہ بات یاد رکھوں گا۔</string>
     <string name="ai_no_confirmed_ac">یہاں کسی گاڑی کا اے سی پکا معلوم نہیں ہو رہا۔</string>
@@ -268,5 +268,5 @@
     <string name="ai_comparison_no_ac">%1$s میں اے سی نہیں ہے۔</string>
     <string name="ai_comparison_ac_unknown">%1$s میں اے سی ہے یا نہیں، یہ معلوم نہیں۔</string>
     <string name="voice_online_urdu">آن لائن اردو آواز (Aoede)</string>
-    <string name="voice_online_urdu_note">یہ آواز آن لائن جواب سناتی ہے۔ باقی ہدایات کے لیے فون کی آواز استعمال ہوگی۔</string>
+    <string name="voice_online_urdu_note">آن لائن مدد کے ساتھ یہ اردو بولتی ہے۔ ضرورت پڑے تو فون کی اردو آواز استعمال ہوگی۔</string>
 </resources>

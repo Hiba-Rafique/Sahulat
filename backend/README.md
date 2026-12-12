@@ -6,9 +6,9 @@ The current Android build requests the conversational format with the `X-Sahulat
 
 ## Optional Urdu voice
 
-To offer Aoede for eligible online Urdu answers, set `SAHULAT_URDU_TTS=true` on a backend with the existing `GEMINI_API_KEY`. Use a Gemini free-tier project to test without paid usage. The flag is off by default. In Sahulat, choose **Urdu** and enable **Online Urdu voice (Aoede)** in Voice settings. Android speech handles local instructions, fare amounts, and cloud failures.
+To offer Aoede, set `SAHULAT_URDU_TTS=true` on the backend with the existing `GEMINI_API_KEY`. Use a Gemini free-tier project to test without paid usage. With Online help enabled, Aoede is the default for Urdu and predominantly Urdu speech, including local guidance and warnings. Android Urdu reads private route details and handles cloud failures. English keeps its Android voice.
 
-The speech request can only refer to a short, previously validated Urdu answer. The backend issues an expiring, single-use ticket when the user opts in. The phone keeps the current answer’s audio in memory for replay.
+The phone sends only the text to speak, without accessibility trees, route addresses, or the original conversation. It splits long replies into short parts and starts playing as soon as the first part is ready. Common instructions and replay audio stay in a bounded in-memory cache on the phone.
 
 ## Run locally on Windows
 

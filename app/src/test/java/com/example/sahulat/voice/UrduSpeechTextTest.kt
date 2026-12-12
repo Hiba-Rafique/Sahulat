@@ -4,6 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UrduSpeechTextTest {
+    @Test fun routesSpeechByPredominantLanguageAndSplitsLongUrduWithoutLosingText() {
+        val mixed = "کرایہ دیکھیں، پھر Ride A/C والا کارڈ کھولیں۔"
+        assertEquals(VoiceLanguage.URDU, speechLanguage(mixed, VoiceLanguage.ENGLISH))
+        assertEquals(VoiceLanguage.ENGLISH, speechLanguage("Check the fare.", VoiceLanguage.URDU))
+        val text = List(12) { mixed }.joinToString(" ")
+        val parts = urduSpeechParts(text)
+        assertEquals(text, parts.joinToString(" "))
+        org.junit.Assert.assertTrue(parts.size > 1 && parts.all { it.length <= 160 })
+    }
     @Test fun keepsDisplayValuesWhileSpeakingRupeesAndKnownAbbreviations() {
         val displayed = "Mini، PKR 600۔ Ride A/C۔"
         assertEquals("منی، چھ سو روپے۔ Ride اے سی۔", prepareUrduSpeech(displayed))

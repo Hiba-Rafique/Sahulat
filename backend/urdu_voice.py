@@ -9,7 +9,7 @@ import time
 
 import httpx
 
-from schemas import safe_explanation
+from schemas import PRIVATE_QUERY, safe_explanation
 
 MAX_WAV_BYTES = 768_000
 TICKET_TTL = 25
@@ -21,7 +21,7 @@ class UrduVoice:
     def __init__(self, synthesize=None):
         self.synthesize = synthesize
         self.tickets = {}
-        self.capacity = asyncio.Semaphore(2)
+        self.capacity = asyncio.Semaphore(4)
 
     def issue(self, answer, *, guest):
         if self.synthesize is None or len(answer) > 260 or not safe_explanation(answer, "ur-PK"):
@@ -42,6 +42,12 @@ class UrduVoice:
             return None
         expires, _, text = self.tickets.pop(key)
         if expires <= time.monotonic():
+            return None
+        return await self.speak(text)
+
+    async def speak(self, text):
+        if (self.synthesize is None or self.capacity.locked() or not 1 <= len(text) <= 320
+                or PRIVATE_QUERY.search(text)):
             return None
         try:
             async with self.capacity:

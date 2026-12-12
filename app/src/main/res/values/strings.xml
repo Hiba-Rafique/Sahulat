@@ -159,7 +159,7 @@
     <string name="voice_both_available">English and Urdu voices are installed.</string>
     <string name="voice_english_available">An English voice is installed.</string>
     <string name="voice_urdu_available">An Urdu voice is installed.</string>
-    <string name="voice_urdu_fallback">Urdu stays on screen. Speech uses English because an Urdu voice is unavailable.</string>
+    <string name="voice_urdu_fallback">Install an Urdu voice on your phone for offline speech.</string>
     <string name="voice_output_unavailable">Speech is unavailable in this language. Follow the on-screen guidance.</string>
     <string name="voice_replay">Hear again</string>
     <string name="voice_pause_speech">Pause speech</string>
@@ -181,7 +181,7 @@
     <string name="voice_install_unavailable">Open Text-to-speech settings on your phone to check for Urdu voice downloads.</string>
     <string name="ai_settings">Online help</string>
     <string name="ai_consent_title">Use online help?</string>
-    <string name="ai_consent">For some questions, Sahulat sends your words, visible fares, and ride preferences to an online AI. Leave out names, addresses, and phone numbers.</string>
+    <string name="ai_consent">Online help can send your question, visible fares, and ride preferences to AI. Online Urdu speech sends the words it needs to read aloud. Leave out names, addresses, and phone numbers.</string>
     <string name="ai_enable">Yes, use online help</string>
     <string name="ai_turn_off">No, stay offline</string>
     <string name="ai_access_denied">Online help is unavailable on this phone.</string>
@@ -253,7 +253,7 @@
     <string name="ai_edit_question">Edit what I said</string>
     <string name="ai_no_live_prices">I can compare prices once the ride options are on screen.</string>
     <string name="ai_recheck_ride">The ride details changed while I was checking. Ask me again and I’ll use what’s on screen now.</string>
-    <string name="ai_urdu_read_only">Install an Urdu voice to hear this answer.</string>
+    <string name="ai_urdu_read_only">Install a phone Urdu voice to hear answers offline.</string>
     <string name="ai_remember_budget">I’ll remember your %1$d rupee limit.</string>
     <string name="ai_remember_preference">I’ll keep that in mind when comparing rides.</string>
     <string name="ai_no_confirmed_ac">I can’t confirm which of these cars has AC.</string>
@@ -267,5 +267,5 @@
     <string name="ai_comparison_no_ac">%1$s is listed without AC.</string>
     <string name="ai_comparison_ac_unknown">I can’t confirm AC in %1$s.</string>
     <string name="voice_online_urdu">Online Urdu voice (Aoede)</string>
-    <string name="voice_online_urdu_note">Uses online help for eligible answers. Other instructions use this phone’s voice.</string>
+    <string name="voice_online_urdu_note">Speaks Urdu with Online help. Your phone’s Urdu voice is the backup.</string>
 </resources>

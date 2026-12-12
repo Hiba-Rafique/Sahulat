@@ -304,6 +304,23 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EndpointTests(unittest.TestCase):
+    def test_speech_endpoint_accepts_guidance_and_rejects_private_or_oversized_text(self):
+        sent = []
+
+        async def audio(text):
+            sent.append(text)
+            return b"wave-test"
+
+        prose = "کرایہ دیکھنے کے لیے اگلی اسکرین کھولیں۔"
+        with TestClient(create_app(Router((), None), token=TOKEN, urdu_voice=UrduVoice(audio))) as client:
+            self.assertEqual(client.post("/speech/urdu", content=prose.encode()).status_code, 401)
+            response = client.post("/speech/urdu", content=prose.encode(), headers=HEADERS)
+            self.assertEqual(response.content, b"wave-test")
+            self.assertEqual(client.post("/speech/urdu", content="فون 03123456789".encode(),
+                                         headers=HEADERS).status_code, 404)
+            self.assertEqual(client.post("/speech/urdu", content=b"a" * 1281, headers=HEADERS).status_code, 413)
+            self.assertEqual(sent, [prose])
+
     def test_urdu_speech_is_opt_in_and_uses_a_single_prevalidated_answer(self):
         prose = "ڈرائیور کم کرایے کی پیشکش رد کر سکتا ہے۔"
         requested = []

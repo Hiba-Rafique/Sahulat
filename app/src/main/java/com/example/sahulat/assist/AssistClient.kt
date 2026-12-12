@@ -19,7 +19,6 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 internal data class AssistReply(
     val outcome: String, val decision: AssistDecision? = null, val conversation: Boolean = false,
-    val speechTicket: String? = null,
 )
 
 internal class AssistClient {
@@ -36,7 +35,6 @@ internal class AssistClient {
         screen: AssistContext,
         memory: AssistMemory,
         log: (String) -> Unit,
-        onlineUrdu: Boolean = false,
     ): AssistReply = suspendCancellableCoroutine { continuation ->
         val requestId = UUID.randomUUID().toString()
         val activeConnection = AtomicReference<HttpURLConnection?>()
@@ -57,7 +55,6 @@ internal class AssistClient {
                         connection.doOutput = true
                         connection.setRequestProperty("Content-Type", "application/json")
                         connection.setRequestProperty("X-Sahulat-Conversation", "2")
-                        if (onlineUrdu) connection.setRequestProperty("X-Sahulat-Urdu-Voice", "1")
                         settings.token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
                         val bytes = body.toString().toByteArray(Charsets.UTF_8)
                         connection.setFixedLengthStreamingMode(bytes.size)
@@ -112,12 +109,12 @@ internal class AssistClient {
         }
     }
 
-    suspend fun fetchSpeech(settings: AssistSettings.Connection, ticket: String): ByteArray? =
+    suspend fun fetchSpeech(settings: AssistSettings.Connection, text: String): ByteArray? =
         suspendCancellableCoroutine { continuation ->
             val active = AtomicReference<HttpURLConnection?>()
             val future = executor.submit {
                 val audio = try {
-                    val connection = URI(settings.url + "/speech").toURL().openConnection() as HttpURLConnection
+                    val connection = URI(settings.url + "/speech/urdu").toURL().openConnection() as HttpURLConnection
                     active.set(connection)
                     try {
                         if (!continuation.isActive) throw IOException()
@@ -125,8 +122,12 @@ internal class AssistClient {
                         connection.instanceFollowRedirects = false
                         connection.connectTimeout = 1_800
                         connection.readTimeout = 5_000
-                        connection.setRequestProperty("X-Sahulat-Speech-Ticket", ticket)
+                        connection.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
                         settings.token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+                        val bytes = text.toByteArray(Charsets.UTF_8)
+                        connection.doOutput = true
+                        connection.setFixedLengthStreamingMode(bytes.size)
+                        connection.outputStream.use { it.write(bytes) }
                         if (connection.responseCode != 200 || connection.contentType != "audio/wav") null
                         else connection.inputStream.use { stream ->
                             val result = ByteArrayOutputStream()
@@ -220,8 +221,7 @@ internal class AssistClient {
                     value.opt("pause_guidance") == true,
                     value.opt("consider_without_ac") == true,
                 )
-                val ticket = (json.opt("speech_ticket") as? String)?.takeIf { speechTicket.matches(it) }
-                if (decision.grounded(screen, query)) AssistReply(outcome, decision, value.has("answer"), ticket)
+                if (decision.grounded(screen, query)) AssistReply(outcome, decision, value.has("answer"))
                 else AssistReply("invalid")
             }
             else -> AssistReply("invalid")
@@ -238,6 +238,5 @@ internal class AssistClient {
         val decisionKeys = setOf("intent", "goal", "budget_pkr", "clear_budget", "vehicle", "ac_required",
             "target", "rides", "cheaper_alternative", "clarification")
         val optionalDecisionKeys = setOf("answer", "pause_guidance", "consider_without_ac")
-        val speechTicket = Regex("[A-Za-z0-9_-]{32}")
     }
 }
