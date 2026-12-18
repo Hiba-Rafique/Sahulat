@@ -6,7 +6,7 @@ The current Android build requests the conversational format with the `X-Sahulat
 
 ## Optional Urdu voice
 
-To offer Aoede, set `SAHULAT_URDU_TTS=true` on the backend with the existing `GEMINI_API_KEY`. Use a Gemini free-tier project to test without paid usage. Aoede is the default for Urdu and predominantly Urdu speech, including local guidance with Online help turned off. Users can turn off the online voice in Voice settings. Android Urdu handles missing or slow cloud speech. English keeps its Android voice.
+The Android app uses installed offline-capable Android voices for English and Urdu. Open Voice settings to check availability, install Urdu voice data through the phone’s text-to-speech settings, and test playback. The backend speech endpoints are available for legacy clients.
 
 The phone sends only the text to speak. For route addresses it substitutes a reference to the location on screen. It splits long replies into short parts and starts playing as soon as the first part is ready. Replay audio stays in memory, while a bounded device cache keeps common non-sensitive instructions available offline.
 
@@ -79,7 +79,7 @@ In Sahulat, open **Online help** and choose **Yes, use online help** or **No, st
 
 ## Routing and later deployment
 
-Requests use a 13-second overall provider deadline and a four-second attempt limit by default. Provider or project failures open a provider circuit when identified. Other failures cool down the affected model, honor `Retry-After`, and advance the chain. A safety refusal ends the request. One bounded transport retry is available. The tests simulate both providers and exercise all fallback levels, request validation, cancellation, cooldowns and privacy filtering.
+Contextual requests have up to 6.5 seconds across providers and up to three seconds per model. Gemini and Groq each get a turn before the router tries another model from either provider. The Android app switches to local assistance after eight seconds at most. Provider or project failures can put an entire provider on cooldown. Model failures can put one model on cooldown, and the router honors `Retry-After`. A safety refusal ends the request. Legacy requests use their configured deadlines and retry policy.
 
 The development server uses a loopback bind, bearer authentication, a request body limit and process-local limits (20 requests per minute and four simultaneous requests). For hosted use, configure an HTTPS endpoint with per-user authentication, expiring credentials, per-user and shared rate limits, and cost controls. Keep provider credentials server-side. The Android app requires HTTPS outside its debug loopback configuration.
 

@@ -61,7 +61,8 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
     async def health(request: Request):
         if not authorized(request):
             return {"status": "ok"}
-        return {"status": "ok", "providers": await app.state.router.availability(),
+        return {"status": "ok", "revision": os.getenv("RENDER_GIT_COMMIT"),
+                "providers": await app.state.router.availability(),
                 "cooldowns": await app.state.router.cooldown_details(),
                 "urdu_voice": app.state.urdu_voice.diagnostics()}
 

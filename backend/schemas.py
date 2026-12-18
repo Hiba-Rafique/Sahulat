@@ -42,6 +42,11 @@ def safe_explanation(text, language=None):
         urdu_letters >= 3 and urdu_letters * 2 >= len(letters) if language == "ur-PK"
         else urdu_letters * 2 < len(letters) if language == "en-US" else True
     )
+    if language == "en-US" and text:
+        roman_urdu = re.findall(r"\b(?:wali|wala|gaari|gari|kiraya|karain|karein|hain|letay|chun|aap|agar|rupey|zyada)\b",
+                               text, re.IGNORECASE)
+        if len(set(map(str.lower, roman_urdu))) >= 3:
+            matches_language = False
     return bool(text and text.strip() and not PRIVATE_QUERY.search(text)
                 and not LIVE_DETAIL.search(text) and not CONTROL_KEY.search(text) and not CATEGORY_NAME.search(text)
                 and not UNVERIFIED_OUTCOME.search(text) and matches_language)
@@ -74,7 +79,7 @@ RIDE_LIMIT = re.compile(
     r"|(?:ride|car|gari|sawari|سواری|گاڑی).{0,28}(?:under|within|se kam|سے کم)", re.IGNORECASE,
 )
 RIDE_OPTIONS = re.compile(
-    r"\b(?:options?|which rides|what rides|show (?:me )?rides|sawariy+a+n?)\b|سواریاں|کون سی سواریاں",
+    r"\b(?:options?|which rides|what rides|show (?:me )?rides|sawariy+a+n?)\b|سواریاں|کون سی سواریاں|کن گاڑیوں|کون سی گاڑیاں",
     re.IGNORECASE,
 )
 HUNDREDS = (
@@ -301,7 +306,7 @@ def validate_decision(decision: Decision, request: AssistRequest):
     journey = decision.journey
     hypothetical = request.memory.journey is not None and HYPOTHETICAL.search(request.query) is not None
     if spoken_delta is not None and decision.intent in {
-        "ANSWER", "PREFERENCES", "BUDGET", "CLARIFY", "OPTIONS", "RECOMMEND", "EXPLAIN",
+        "ANSWER", "PREFERENCES", "BUDGET", "CLARIFY", "OPTIONS", "RECOMMEND", "EXPLAIN", "SAVINGS",
     }:
         journey = (journey or JourneyUpdate(kind="QUESTION" if hypothetical else "PREFERENCE")).model_copy(
             update={"budget_delta": spoken_delta, "hypothetical": hypothetical or bool(journey and journey.hypothetical)}
@@ -384,6 +389,9 @@ def validate_decision(decision: Decision, request: AssistRequest):
             changes.update(intent="CONTEXT_HELP", clarification="NONE")
     if journey is not None and decision.goal == "AC_CAR" and changes.get("ac_required", decision.ac_required) is not True:
         changes["goal"] = "BOOK"
+    if (journey and journey.kind == "PREFERENCE" and not journey.hypothetical and journey.preferences
+            and context.screen in {"FARE_SELECTION", "RIDE_OPTIONS"} and decision.intent in {"COMFORT", "PREFERENCES"}):
+        changes.update(intent="RECOMMEND", rides=[], target=None)
     if changes.get("intent", decision.intent) == "CLARIFY" and changes.get("clarification", decision.clarification) == "NONE":
         changes["intent"] = "ANSWER" if changes.get("answer", decision.answer) else "CONTEXT_HELP"
     return decision.model_copy(update=changes), sorted(changes)

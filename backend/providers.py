@@ -73,6 +73,11 @@ unrelated requests. Leave unused fields null, false, NONE or an empty list."""
 JOURNEY = """Use memory.journey and its oldest-to-newest history alongside the current screen.
 Each history entry is a prior turn's meaning and app result. The context screen, rides, selection
 and controls are the latest observations. A ride choice in memory is only what the user said.
+If a fare is needed for the current goal and the user is still setting the route, use GUIDE.
+Identify the smallest next step on the current screen. Briefly explain why it helps.
+When the user is expressing a comfort or price concern during fare comparison, recommend an
+observed option when possible and let the phone show the card, fare and trade-off. If it is
+already selected, help the user check the details. Do not direct them to submit before review.
 Resolve short follow-ups against those references. When "the other one" has one clear referent,
 use that ride's ID first. Put both IDs in order for a comparison or difference. If several
 references remain plausible, ask a short question instead of guessing. For a trade-off, explain
@@ -314,50 +319,57 @@ class Router:
 
     async def assist(self, request):
         started = time.monotonic()
-        stop = started + self.deadline
-        retries_left = self.retries
-        for provider in self.providers:
-            for model in provider.models:
-                async with self.lock:
-                    now = time.monotonic()
-                    if self.until.get((provider.name, None), 0) > now:
-                        break
-                    if self.until.get((provider.name, model), 0) > now:
-                        continue
-                while stop > time.monotonic():
-                    allowance = min(self.timeout, stop - time.monotonic())
-                    try:
-                        decision = await asyncio.wait_for(
-                            attempt(self.client, provider, model, request),
-                            allowance,
-                        )
-                        self.log(request, provider, model, started, "validated")
-                        return "ok", decision
-                    except asyncio.TimeoutError:
-                        failure = Failure("timeout")
-                    except Failure as exc:
-                        failure = exc
-                    self.log(request, provider, model, started, failure.category)
-                    if failure.category == "refused":
-                        return "refused", None
-                    if (failure.category == "transport" and retries_left and not failure.retry_after
-                            and stop - time.monotonic() > self.timeout + 0.25):
-                        retries_left -= 1
-                        await asyncio.sleep(0.25 * 2 ** (self.retries - retries_left - 1))
-                        continue
-                    if failure.category in {"ungrounded", "invalid_response"} or (
-                        failure.category == "timeout" and allowance < self.timeout
-                    ):
-                        break
-                    key = (provider.name, model if failure.scope == "model" else None)
-                    async with self.lock:
-                        until = time.monotonic() + max(self.cooldown, failure.retry_after)
-                        if until > self.until.get(key, 0):
-                            self.until[key] = until
-                            self.cooldown_reason[key] = failure.category
+        contextual = request.memory.journey is not None
+        stop = started + (min(self.deadline, 6.5) if contextual else self.deadline)
+        retries_left = 0 if contextual else self.retries
+        if contextual:
+            depth = max((len(provider.models) for provider in self.providers), default=0)
+            attempts = [(provider, provider.models[index]) for index in range(depth)
+                        for provider in self.providers if index < len(provider.models)]
+        else:
+            attempts = [(provider, model) for provider in self.providers for model in provider.models]
+        for provider, model in attempts:
+            async with self.lock:
+                now = time.monotonic()
+                if self.until.get((provider.name, None), 0) > now:
+                    continue
+                if self.until.get((provider.name, model), 0) > now:
+                    continue
+            while stop > time.monotonic():
+                attempt_limit = min(self.timeout, 3.0) if contextual else self.timeout
+                allowance = min(attempt_limit, stop - time.monotonic())
+                try:
+                    decision = await asyncio.wait_for(
+                        attempt(self.client, provider, model, request),
+                        allowance,
+                    )
+                    self.log(request, provider, model, started, "validated")
+                    return "ok", decision
+                except asyncio.TimeoutError:
+                    failure = Failure("timeout")
+                except Failure as exc:
+                    failure = exc
+                self.log(request, provider, model, started, failure.category)
+                if failure.category == "refused":
+                    return "refused", None
+                if (failure.category == "transport" and retries_left and not failure.retry_after
+                        and stop - time.monotonic() > self.timeout + 0.25):
+                    retries_left -= 1
+                    await asyncio.sleep(0.25 * 2 ** (self.retries - retries_left - 1))
+                    continue
+                if failure.category in {"ungrounded", "invalid_response"} or (
+                    failure.category == "timeout" and allowance < attempt_limit
+                ):
                     break
-                if stop <= time.monotonic():
-                    return "offline", None
+                key = (provider.name, model if failure.scope == "model" else None)
+                async with self.lock:
+                    until = time.monotonic() + max(self.cooldown, failure.retry_after)
+                    if until > self.until.get(key, 0):
+                        self.until[key] = until
+                        self.cooldown_reason[key] = failure.category
+                break
+            if stop <= time.monotonic():
+                return "offline", None
         return "offline", None
 
     @staticmethod

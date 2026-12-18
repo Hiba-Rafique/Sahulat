@@ -62,6 +62,23 @@ def contextual_question():
 
 
 class RouterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_contextual_timeout_gives_the_other_provider_a_turn_before_the_next_model(self):
+        called = []
+
+        async def transport(req):
+            called.append(req.url.host)
+            if req.url.host == "generativelanguage.googleapis.com":
+                await asyncio.sleep(1)
+            return success(req, intent="RECOMMEND", goal=None, vehicle=None, ac_required=None, budget_pkr=None)
+
+        request = AssistRequest.model_validate(contextual_question())
+        start = time.monotonic()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            status, _ = await Router((GEMINI, GROQ), client, deadline=0.35, timeout=0.08).assist(request)
+        self.assertEqual(status, "ok")
+        self.assertEqual(called, ["generativelanguage.googleapis.com", "api.groq.com"])
+        self.assertLess(time.monotonic() - start, 0.35)
+
     async def test_contextual_followup_passes_the_same_history_to_both_providers(self):
         data = contextual_question()
         data["language"] = "ur-PK"
@@ -103,6 +120,16 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output.goal, "BOOK")
         self.assertIsNone(output.ac_required)
         self.assertIsNone(output.vehicle)
+
+    def test_english_comfort_reply_drops_roman_urdu_prose_but_keeps_soft_preferences(self):
+        data = contextual_question()
+        data["query"] = "The heat is getting to me."
+        output, _ = validate_decision(Decision(intent="COMFORT", answer="A/C wali gaari chun letay hain.", journey={
+            "kind": "PREFERENCE", "preferences": ["COOL"],
+        }), AssistRequest.model_validate(data))
+        self.assertEqual(output.intent, "RECOMMEND")
+        self.assertIsNone(output.answer)
+        self.assertEqual(output.journey.preferences, ["COOL"])
 
     def test_relative_what_if_repairs_a_model_that_mistakes_it_for_a_new_limit(self):
         data = contextual_question()
