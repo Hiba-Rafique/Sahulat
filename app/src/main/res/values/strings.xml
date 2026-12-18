@@ -171,6 +171,7 @@
     <string name="voice_current_fare">Your current fare is %1$s.</string>
     <string name="voice_check_fares">Check the fare screen for a price.</string>
     <string name="voice_open_route">Tap the destination box to open the route screen.</string>
+    <string name="voice_route_then_compare">%1$s Once you enter where you’re going, I’ll look for an affordable car.</string>
     <string name="voice_enter_destination">Enter where you want to go, then choose the matching place.</string>
     <string name="voice_follow_to_fare">I’ll guide you to the fare. %1$s</string>
     <string name="voice_follow_to_review">I’ll help you get to the trip review. %1$s</string>
@@ -181,7 +182,7 @@
     <string name="voice_install_unavailable">Open Text-to-speech settings on your phone to check for Urdu voice downloads.</string>
     <string name="ai_settings">Online help</string>
     <string name="ai_consent_title">Use online help?</string>
-    <string name="ai_consent">Online help can send your question, visible fares, and ride preferences to AI. Online Urdu speech sends the words it needs to read aloud. Leave out names, addresses, and phone numbers.</string>
+    <string name="ai_consent">Online help can send your question, visible fares, and ride preferences to AI. Leave out names, addresses, and phone numbers.</string>
     <string name="ai_enable">Yes, use online help</string>
     <string name="ai_turn_off">No, stay offline</string>
     <string name="ai_access_denied">Online help is unavailable on this phone.</string>
@@ -227,6 +228,23 @@
     <string name="ai_comfort_ac">%1$s is shown as a car with air conditioning.</string>
     <string name="ai_price_reason">I can compare the displayed prices and features. The screen doesn’t say why inDrive priced them differently.</string>
     <string name="ai_choice">You can review the ride and its fare before deciding whether to send a request.</string>
+    <string name="ai_choice_select">Tap this ride to see its details.</string>
+    <string name="ai_choice_review">This ride is selected. Check the fare before you decide.</string>
+    <string name="ai_review_request_step">If these details look right, tap Find drivers to send your request.</string>
+    <string name="assist_less_help">For fewer prompts, try Assist Me.</string>
+    <string name="ai_choice_rejected">Okay, we can skip that one.</string>
+    <string name="ai_journey_ended">Okay, I’ll stop guiding this trip.</string>
+    <string name="ai_conversation_limit">Online help is taking a break. I can still point out the next step.</string>
+    <string name="ai_open_route_for">Tap where you want to go, then enter %1$s.</string>
+    <string name="ai_return_to_route">Go back to the route screen to change where you’re going.</string>
+    <string name="ai_reason_cool">It also shows A/C, which may help in the heat.</string>
+    <string name="ai_reason_comfort">It’s listed in a comfort category.</string>
+    <string name="ai_reason_car">It’s a car, so you can sit inside for the ride.</string>
+    <string name="ai_reason_eta">It shows a pickup estimate of %1$d min.</string>
+    <string name="ai_remember_approx_budget">I’ll look for rides around %1$d rupees.</string>
+    <string name="ai_ride_approx_budget">That’s about %1$d rupees, as you wanted.</string>
+    <string name="ai_above_approx_budget">That’s above the roughly %1$d rupees you mentioned.</string>
+    <string name="ai_budget_scenario">Here’s what I see if your budget were %1$d rupees.</string>
     <string name="ai_hospital_destination">Enter the hospital name, then choose the matching place.</string>
     <string name="ai_cheaper_no_ac">This ride is cheaper, but it is listed without air conditioning.</string>
     <string name="ai_cheaper_ac_unknown">This ride is cheaper, but I can’t verify air conditioning.</string>
@@ -267,5 +285,7 @@
     <string name="ai_comparison_no_ac">%1$s is listed without AC.</string>
     <string name="ai_comparison_ac_unknown">I can’t confirm AC in %1$s.</string>
     <string name="voice_online_urdu">Online Urdu voice (Aoede)</string>
-    <string name="voice_online_urdu_note">Speaks Urdu with Online help. Your phone’s Urdu voice is the backup.</string>
+    <string name="voice_online_urdu_note">Aoede reads Urdu guidance and replies. It sends the words it needs to speak, without route addresses. Your phone’s voice is the backup.</string>
+    <string name="voice_private_location">the location shown on screen</string>
+    <string name="voice_private_on_screen">Check the details shown on screen.</string>
 </resources>

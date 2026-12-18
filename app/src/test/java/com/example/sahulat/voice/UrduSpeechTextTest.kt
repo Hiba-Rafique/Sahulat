@@ -1,9 +1,34 @@
 package com.example.sahulat.voice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import kotlinx.coroutines.runBlocking
 
 class UrduSpeechTextTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun routineClipSurvivesRecreatingTheCache() = runBlocking {
+        val folder = temporary.newFolder()
+        val phrase = "اگلی اسکرین کھولیں۔"
+        val wave = ByteArray(48).apply {
+            "RIFF".toByteArray().copyInto(this)
+            "WAVE".toByteArray().copyInto(this, 8)
+        }
+        UrduSpeechCache(folder).write(phrase, wave)
+        assertArrayEquals(wave, UrduSpeechCache(folder).read(phrase))
+        assertNull(UrduSpeechCache(folder).read("دوسری ہدایت۔"))
+    }
+
+    @Test fun masksRouteDetailsWithoutRemovingUrduGuidance() {
+        val text = "منزل Airport Terminal 1۔ کرایہ PKR 600۔"
+        val masked = redactSpeech(text, listOf("Airport Terminal 1", "Airport"), "اسکرین پر لکھی جگہ")
+        assertEquals("منزل اسکرین پر لکھی جگہ۔ کرایہ PKR 600۔", masked)
+        assertEquals("منزل اسکرین پر لکھی جگہ۔ کرایہ چھ سو روپے۔", prepareUrduSpeech(masked))
+    }
     @Test fun routesSpeechByPredominantLanguageAndSplitsLongUrduWithoutLosingText() {
         val mixed = "کرایہ دیکھیں، پھر Ride A/C والا کارڈ کھولیں۔"
         assertEquals(VoiceLanguage.URDU, speechLanguage(mixed, VoiceLanguage.ENGLISH))

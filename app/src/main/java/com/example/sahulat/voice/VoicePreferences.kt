@@ -23,15 +23,12 @@ internal class VoicePreferences(context: Context) {
         get() = if (storage.getString("language", null) == VoiceLanguage.URDU.tag) VoiceLanguage.URDU else VoiceLanguage.ENGLISH
         set(value) { storage.edit().putString("language", value.tag).apply() }
     var enabled: Boolean
-        get() = storage.getBoolean("enabled", false)
+        get() = storage.getBoolean("enabled", true)
         set(value) { storage.edit().putBoolean("enabled", value).apply() }
     var automatic: Boolean
         get() = storage.getBoolean("automatic", true)
         set(value) { storage.edit().putBoolean("automatic", value).apply() }
 
-    var onlineUrdu: Boolean
-        get() = storage.getBoolean("online_urdu", true)
-        set(value) { storage.edit().putBoolean("online_urdu", value).apply() }
     var speed: Float
         get() = storage.getFloat("speed", 0.9f)
         set(value) { storage.edit().putFloat("speed", value.coerceIn(0.7f, 1.2f)).apply() }

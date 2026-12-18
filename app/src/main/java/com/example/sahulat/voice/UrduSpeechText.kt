@@ -33,6 +33,10 @@ internal fun speechLanguage(text: String, preferred: VoiceLanguage): VoiceLangua
     return if (urdu * 2 >= letters) VoiceLanguage.URDU else VoiceLanguage.ENGLISH
 }
 
+internal fun redactSpeech(text: String, privatePhrases: List<String>, replacement: String) =
+    privatePhrases.filter(String::isNotBlank).distinct().sortedByDescending(String::length)
+        .fold(text) { spoken, phrase -> spoken.replace(phrase, replacement, ignoreCase = true) }
+
 internal fun urduSpeechParts(text: String, limit: Int = 160): List<String> {
     val parts = mutableListOf<String>()
     var rest = text.trim()

@@ -1,213 +1,89 @@
-package com.example.sahulat.voice
+﻿package com.example.sahulat.voice
 
 import android.content.Context
 import android.content.ContextWrapper
-import android.os.SystemClock
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.net.ConnectivityManager
+import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
-import com.example.sahulat.assist.AssistClient
-import com.example.sahulat.assist.AssistSettings
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import com.example.sahulat.assist.AssistDecision
+import com.example.sahulat.assist.AssistIntent
+import com.example.sahulat.assist.AssistMemory
+import com.example.sahulat.assist.answer
+import com.example.sahulat.guidance.AssistanceMode
+import com.example.sahulat.guidance.Fare
+import com.example.sahulat.guidance.FareKind
+import com.example.sahulat.guidance.SemanticScreen
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
 
-@RunWith(AndroidJUnit4::class)
 class ConversationSpeechTest {
-    @Test fun onlineAudioStartsReplaysAndFallsBackWhenUnavailable() {
+    @Test fun englishAnswerAndReplayProduceAudio() = speaks(VoiceLanguage.ENGLISH)
+    @Test fun urduAnswerAndReplayProduceAudio() = speaks(VoiceLanguage.URDU)
+
+    private fun speaks(language: VoiceLanguage) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val target = instrumentation.targetContext
-        val settingsName = "conversation_online_speech_instrumentation"
+        val fare = Fare(1250.toBigDecimal(), "PKR", FareKind.CURRENT)
+        val response = answer(AssistDecision(AssistIntent.FARE),
+            SemanticScreen(emptyMap(), currentFare = fare), AssistMemory(), AssistanceMode.ASSIST,
+            next = { error("Fare answers should not navigate") },
+            review = { error("Fare answers should not start a review") },
+        ).text(language.context(target))
+        if (InstrumentationRegistry.getArguments().getString("requireOffline") == "true") {
+            assertTrue(target.getSystemService(ConnectivityManager::class.java).activeNetwork == null)
+        }
+        val name = "conversation_speech_instrumentation"
         val preferences = VoicePreferences(object : ContextWrapper(target) {
             override fun getSharedPreferences(name: String, mode: Int) =
-                target.getSharedPreferences(settingsName, mode)
+                target.getSharedPreferences("conversation_speech_instrumentation", mode)
         })
         val events = LinkedBlockingQueue<String>()
-        val sample = File(target.cacheDir, "sahulat-aoede-test.wav").takeIf(File::isFile)?.readBytes() ?: sampleWave()
+        fun awaitEvent(matches: (String) -> Boolean): String {
+            val stop = android.os.SystemClock.elapsedRealtime() + 12_000
+            while (android.os.SystemClock.elapsedRealtime() < stop) {
+                val event = events.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                if (matches(event)) return event
+            }
+            return ""
+        }
         lateinit var speech: VoiceSpeech
         instrumentation.runOnMainSync {
             preferences.enabled = true
-            preferences.language = VoiceLanguage.URDU
-            preferences.onlineUrdu = true
-            speech = VoiceSpeech(target, preferences, onlineVoice = { text ->
-                if (text.contains("چھ سو")) sample else null
-            }) { events.offer(it) }
-        }
-        fun expect(prefix: String) {
-            val line = events.poll(15, TimeUnit.SECONDS).orEmpty()
-            assertTrue(line, line.startsWith(prefix))
-            if (line.startsWith("Aoede")) android.util.Log.i("Sahulat", line)
-        }
-        try {
-            val capability = events.poll(12, TimeUnit.SECONDS).orEmpty()
-            org.junit.Assume.assumeTrue(capability.contains("localUrdu=true"))
-            val text = "یہ گاڑی چھ سو روپے کی ہے۔"
-            instrumentation.runOnMainSync { speech.sayConversation(text) }
-            expect("Aoede started")
-            expect("Aoede completed")
-            instrumentation.runOnMainSync { speech.sayConversation(text) }
-            expect("Aoede started")
-            expect("Aoede completed")
-            instrumentation.runOnMainSync { speech.sayConversation("ڈرائیور منع کر سکتا ہے۔") }
-            expect("Aoede unavailable")
-            expect("TTS started answer ur-PK")
-            expect("TTS completed answer ur-PK")
-        } finally {
-            instrumentation.runOnMainSync {
-                speech.close()
-                target.deleteSharedPreferences(settingsName)
+            preferences.language = language
+            speech = VoiceSpeech(target, preferences) {
+                Log.i("Sahulat", "Voice probe $it")
+                events.offer(it)
             }
         }
-    }
-
-    @Test fun downloadsAoedeGuidanceFromTheDeployedService() {
-        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("verifyRender") == "true")
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val target = instrumentation.targetContext
-        val url = "https://sahulat-1ddh.onrender.com"
-        val connection = AssistSettings(target).connection()?.takeIf { it.url == url }
-            ?: AssistSettings.Connection(url)
-        val settingsName = "render_speech_instrumentation"
-        val preferences = VoicePreferences(object : ContextWrapper(target) {
-            override fun getSharedPreferences(name: String, mode: Int) =
-                target.getSharedPreferences(settingsName, mode)
-        })
-        val events = LinkedBlockingQueue<String>()
-        val client = AssistClient()
-        lateinit var speech: VoiceSpeech
-        instrumentation.runOnMainSync {
-            preferences.enabled = true
-            preferences.language = VoiceLanguage.URDU
-            speech = VoiceSpeech(target, preferences, onlineVoice = { text ->
-                val start = SystemClock.elapsedRealtime()
-                client.fetchSpeech(connection, text).also { wav ->
-                    if (wav != null) android.util.Log.i("Sahulat",
-                        "Render Aoede download latency_ms=${SystemClock.elapsedRealtime() - start}")
-                }
-            }) { if (it.startsWith("Aoede")) events.offer(it) }
-            speech.say { "کرایہ دیکھنے کے لیے اگلی اسکرین کھولیں۔" }
-        }
         try {
-            val started = events.poll(12, TimeUnit.SECONDS).orEmpty()
-            assertTrue(started, started.startsWith("Aoede started"))
-            android.util.Log.i("Sahulat", "Render $started")
-            assertTrue(events.poll(15, TimeUnit.SECONDS).orEmpty().startsWith("Aoede completed"))
-            android.util.Log.i("Sahulat", "Render Aoede completed")
-        } finally {
-            instrumentation.runOnMainSync {
-                speech.close()
-                target.deleteSharedPreferences(settingsName)
+            val capability = awaitEvent { it.startsWith("TTS capability") }
+            val key = if (language == VoiceLanguage.ENGLISH) "localEnglish" else "localUrdu"
+            assertTrue(capability, "$key=true" in capability)
+            if (InstrumentationRegistry.getArguments().getString("warmVoice") == "true") {
+                instrumentation.runOnMainSync { speech.prepareVoice() }
+                assertTrue("Voice warmup did not complete", awaitEvent { it.startsWith("TTS warmup completed") }.isNotEmpty())
             }
-            client.close()
-        }
-    }
-
-    @Test fun repeatsAndCachesCommonGuidanceWithoutSendingPrivateOrEnglishText() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val target = instrumentation.targetContext
-        val settingsName = "conversation_cache_instrumentation"
-        val preferences = VoicePreferences(object : ContextWrapper(target) {
-            override fun getSharedPreferences(name: String, mode: Int) =
-                target.getSharedPreferences(settingsName, mode)
-        })
-        val events = LinkedBlockingQueue<String>()
-        val downloads = AtomicInteger()
-        lateinit var speech: VoiceSpeech
-        instrumentation.runOnMainSync {
-            preferences.enabled = true
-            preferences.language = VoiceLanguage.URDU
-            speech = VoiceSpeech(target, preferences, onlineVoice = {
-                downloads.incrementAndGet()
-                sampleWave()
-            }) { events.offer(it) }
-        }
-        try {
-            events.poll(12, TimeUnit.SECONDS)
-            val phrase = "کرایہ دیکھنے کے لیے اگلی اسکرین کھولیں۔"
-            for (key in listOf("route", "route-again")) {
-                instrumentation.runOnMainSync { speech.automatic(key, cache = true) { phrase } }
-                assertTrue(events.poll(12, TimeUnit.SECONDS).orEmpty().startsWith("Aoede started"))
-                assertTrue(events.poll(12, TimeUnit.SECONDS).orEmpty().startsWith("Aoede completed"))
-            }
-            instrumentation.runOnMainSync { speech.sayConversation("You are ready to compare rides.") }
-            assertTrue(events.poll(12, TimeUnit.SECONDS).orEmpty().startsWith("TTS started"))
-            assertTrue(events.poll(12, TimeUnit.SECONDS).orEmpty().startsWith("TTS completed"))
-            instrumentation.runOnMainSync { speech.sayConversation("منزل اسلام آباد ہے۔", share = false) }
-            assertTrue(events.poll(12, TimeUnit.SECONDS).orEmpty().startsWith("TTS started"))
-            assertTrue(events.poll(12, TimeUnit.SECONDS).orEmpty().startsWith("TTS completed"))
-            org.junit.Assert.assertEquals(1, downloads.get())
-        } finally {
-            instrumentation.runOnMainSync {
-                speech.close()
-                target.deleteSharedPreferences(settingsName)
-            }
-        }
-    }
-
-    private fun sampleWave(): ByteArray {
-        val rate = 24_000
-        val audioBytes = rate
-        return ByteBuffer.allocate(44 + audioBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray())
-            putInt(36 + audioBytes)
-            put("WAVEfmt ".toByteArray())
-            putInt(16)
-            putShort(1)
-            putShort(1)
-            putInt(rate)
-            putInt(rate * 2)
-            putShort(2)
-            putShort(16)
-            put("data".toByteArray())
-            putInt(audioBytes)
-        }.array()
-    }
-
-    @Test fun installedVoicesCompleteAConversationUtterance() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val target = instrumentation.targetContext
-        val settingsName = "conversation_speech_instrumentation"
-        val preferences = VoicePreferences(object : ContextWrapper(target) {
-            override fun getSharedPreferences(name: String, mode: Int) =
-                target.getSharedPreferences(settingsName, mode)
-        })
-        val events = LinkedBlockingQueue<String>()
-        lateinit var speech: VoiceSpeech
-        instrumentation.runOnMainSync {
-            preferences.enabled = true
-            speech = VoiceSpeech(target, preferences) { events.offer(it) }
-        }
-        try {
-            val capability = events.poll(12, TimeUnit.SECONDS).orEmpty()
-            assertTrue("Speech capability: $capability", capability.contains("localEnglish=true") ||
-                capability.contains("localUrdu=true"))
-            val samples = mapOf(
-                VoiceLanguage.ENGLISH to "A driver can decline a lower offer.",
-                VoiceLanguage.URDU to "یہ گاڑی PKR 600 کی ہے۔ اس میں AC ہے۔",
-            )
-            for ((language, text) in samples) {
-                val capabilityKey = if (language == VoiceLanguage.ENGLISH) "localEnglish" else "localUrdu"
-                if ("$capabilityKey=true" !in capability) continue
+            repeat(2) { attempt ->
                 instrumentation.runOnMainSync {
-                    preferences.language = language
-                    speech.sayConversation(text)
+                    if (attempt == 0) speech.sayConversation(response)
+                    else speech.replay { error("The replay should use the displayed answer") }
                 }
-                val started = events.poll(12, TimeUnit.SECONDS).orEmpty()
-                assertTrue(started, started.startsWith("TTS started answer ${language.tag}"))
-                val completion = events.poll(15, TimeUnit.SECONDS).orEmpty()
-                assertTrue(completion, completion.startsWith("TTS completed answer ${language.tag}"))
-                android.util.Log.i("Sahulat", "Test speech ${language.tag} latency_ms=${started.substringAfter("latency_ms=")}")
-                android.util.Log.i("Sahulat", "Test conversation speech completed ${language.tag}")
+                val observed = mutableListOf<String>()
+                do {
+                    val event = events.poll(12, TimeUnit.SECONDS) ?: break
+                    observed += event
+                } while (!event.startsWith("TTS completed") && !event.startsWith("TTS failed") && observed.size < 12)
+                assertTrue(observed.toString(), observed.any { it.startsWith("TTS audio answer ${language.tag}") })
+                assertTrue(observed.toString(), observed.any { it.startsWith("TTS completed answer ${language.tag}") })
+                Log.i("Sahulat", "Voice test ${language.tag} replay=${attempt != 0} " +
+                    observed.first { it.startsWith("TTS started") }.substringAfter("latency_ms=") + "ms")
             }
         } finally {
             instrumentation.runOnMainSync {
                 speech.close()
-                target.deleteSharedPreferences(settingsName)
+                target.deleteSharedPreferences(name)
             }
         }
     }

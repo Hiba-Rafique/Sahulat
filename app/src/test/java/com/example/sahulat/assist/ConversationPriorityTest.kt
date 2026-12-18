@@ -1,5 +1,7 @@
 package com.example.sahulat.assist
 
+import com.example.sahulat.guidance.GuidanceGoal
+import com.example.sahulat.guidance.InDriveScreen
 import com.example.sahulat.voice.VoiceIntent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +10,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConversationPriorityTest {
+    @Test fun refreshedFieldsDoNotDismissAHighlightButAConfirmedMoveDoes() {
+        val route = TaskPosition(InDriveScreen.ROUTE_SELECTION, null, null, null)
+        val filled = route.copy(pickup = "pickup", destination = "destination")
+        assertFalse(filled.differsFrom(route))
+        assertFalse(route.differsFrom(filled))
+        assertTrue(filled.copy(destination = "new destination").differsFrom(filled))
+        assertTrue(filled.copy(screen = InDriveScreen.FARE_SELECTION).differsFrom(filled))
+    }
+
     @Test fun taskActionsCannotInterruptListeningThinkingOrSpeech() {
         val priority = ConversationPriority()
         priority.begin()
@@ -29,9 +40,22 @@ class ConversationPriorityTest {
         priority.resumeGuidance()
         assertFalse(priority.holdsGuidance)
         assertEquals(VoiceIntent.Next, explicitVoiceAction("Achha, ab kahan dabana hai?"))
+        assertEquals(VoiceIntent.Next, explicitVoiceAction("کہاں دباؤں؟"))
+        assertEquals(VoiceIntent.Goal(GuidanceGoal.BOOK), explicitVoiceAction("سواری کیسے بک کروں؟"))
         assertNull(explicitVoiceAction("What next if the driver says no?"))
         assertNull(initialVoiceGoal("Why is the cheapest ride so cheap?"))
         assertNull(initialVoiceGoal("What if I want an AC car and have a tight budget?"))
+    }
+
+    @Test fun cheapCarRequestsStartAffordableCarGuidance() {
+        val goal = VoiceIntent.Goal(GuidanceGoal.AFFORDABLE_CAR)
+        assertEquals(goal, initialVoiceGoal("I want a cheap car"))
+        assertEquals(goal, initialVoiceGoal("I need an affordable car."))
+        assertEquals(goal, initialVoiceGoal("Mujhe sasti gaari chahiye"))
+        assertEquals(goal, initialVoiceGoal("مجھے سستی گاڑی چاہیے۔"))
+        assertEquals(goal, initialVoiceGoal("آئی وانٹ اے چیپ کار۔"))
+        assertEquals(goal, initialVoiceGoal("میں ایک سستی گاڑی چاہتی ہوں۔"))
+        assertNull(initialVoiceGoal("Is this car cheap?"))
     }
 
     @Test fun modelProseCannotSupplyAnUnverifiedFareOrPrivateDetails() {

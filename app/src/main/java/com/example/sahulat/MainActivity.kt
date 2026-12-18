@@ -56,8 +56,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.sahulat.accessibility.InDriveDetection
 import com.example.sahulat.accessibility.LiveAccessibilityStatus
 import com.example.sahulat.accessibility.SahulatAccessibilityService
-import com.example.sahulat.assist.AssistClient
-import com.example.sahulat.assist.AssistSettings
 import com.example.sahulat.ui.AssistantIcon
 import com.example.sahulat.voice.VoiceActivity
 import com.example.sahulat.voice.VoicePreferences
@@ -69,7 +67,6 @@ class MainActivity : ComponentActivity() {
     private var isServiceEnabled by mutableStateOf(false)
     private lateinit var voicePreferences: VoicePreferences
     private lateinit var voice: VoiceSpeech
-    private val assistClient = AssistClient()
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(VoicePreferences(newBase).language.context(newBase))
@@ -78,10 +75,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voicePreferences = VoicePreferences(this)
-        val onlineSettings = AssistSettings(this)
-        voice = VoiceSpeech(this, voicePreferences, onlineVoice = { text ->
-            onlineSettings.connection()?.let { assistClient.fetchSpeech(it, text) }
-        }) { message ->
+        voice = VoiceSpeech(this, voicePreferences) { message ->
             if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) Log.d("Sahulat", message)
         }
         enableEdgeToEdge()
@@ -148,7 +142,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        assistClient.close()
         voice.close()
         super.onDestroy()
     }

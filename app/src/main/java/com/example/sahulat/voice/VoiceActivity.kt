@@ -237,7 +237,7 @@ class VoiceActivity : ComponentActivity() {
                     }
                 }
             })
-            service.startListening(recognizerRequest(language))
+            service.startListening(recognizerRequest(language, this))
             handler.postDelayed(timeout, 15_000L)
         } catch (_: RuntimeException) {
             fail(R.string.voice_failed)

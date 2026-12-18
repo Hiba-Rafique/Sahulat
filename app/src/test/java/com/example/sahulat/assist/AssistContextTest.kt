@@ -24,6 +24,62 @@ class AssistContextTest {
     private val b = ride("basic", "280", AirConditioning.NO)
     private val c = ride("unknown", "260", AirConditioning.UNKNOWN)
 
+    @Test fun aSoftPreferenceRanksObservedRidesWithoutBecomingARequirement() {
+        val hot = setOf(SoftPreference.COOL)
+        val ceiling = RidePreferences(budgetPkr = 300)
+        assertEquals(a, recommendedRide(listOf(a, b), RidePreferences(), hot))
+        assertEquals(b, recommendedRide(listOf(a, b), ceiling, hot))
+        assertEquals(a, recommendedRide(listOf(a), ceiling.copy(budgetFlexible = true), hot))
+        assertEquals(b, recommendedRide(listOf(a, b), RidePreferences(), hot + SoftPreference.LOW_PRICE))
+        assertEquals(b, recommendedRide(listOf(a.copy(targetBounds = null), b), RidePreferences(), hot))
+    }
+
+    @Test fun aRelativeBudgetUsesTheStoredAmountAndWhatIfDoesNotChangeIt() {
+        val stored = AssistMemory(preferences = RidePreferences(budgetPkr = 600, budgetFlexible = true))
+        val update = JourneyUpdate(TurnKind.PREFERENCE, budgetDelta = 100)
+        val decision = AssistDecision(AssistIntent.RECOMMEND, journey = update)
+        val committed = stored.preferences.applyRequest(decision.withBudgetChange(stored, "I can add 100"))
+        assertEquals(700, committed.budgetPkr)
+        assertTrue(committed.budgetFlexible)
+        val whatIf = decision.copy(journey = update.copy(hypothetical = true))
+            .withBudgetChange(stored, "What if I add 100?")
+        assertEquals(700, whatIf.budgetPkr)
+        assertEquals(stored.preferences, stored.preferences.applyRequest(whatIf))
+        assertEquals(AssistIntent.CLARIFY, decision.withBudgetChange(stored, "I can add 50").intent)
+        val local = requireNotNull(contextualBudgetFallback("اگر میں اپنے بجٹ میں ۱۰۰ روپے اور رکھوں تو؟", stored))
+        assertEquals(700, local.budgetPkr)
+        assertTrue(requireNotNull(local.journey).hypothetical)
+        assertNull(contextualBudgetFallback("Raise my budget to 700", stored))
+    }
+
+    @Test fun journeySurvivesPageChangesAndKeepsOnlySixSemanticTurns() {
+        val trip = JourneyMemory().updated(JourneyUpdate(TurnKind.GOAL, JourneyAction.START, DestinationKind.HOME))
+            .observed(TaskPhase.SET_ROUTE, false)
+            .updated(JourneyUpdate(TurnKind.CHOICE, confirmDestination = true))
+        assertEquals(PendingStep.DESTINATION, trip.pending)
+        assertTrue(trip.destinationConfirmed)
+        assertFalse(trip.destinationObserved)
+        var moved = trip.observed(TaskPhase.COMPARE_RIDES, true)
+        repeat(7) { index ->
+            moved = moved.remember(AssistDecision(if (index == 0) AssistIntent.GUIDE else AssistIntent.COMPARE),
+                InDriveScreen.FARE_SELECTION, listOf(a.assistId, b.assistId), null)
+        }
+        assertEquals(DestinationKind.HOME, moved.destination)
+        assertTrue(moved.destinationObserved)
+        assertEquals(PendingStep.RIDE, moved.pending)
+        assertEquals(6, moved.history.size)
+        assertEquals(AssistIntent.COMPARE, moved.history.first().intent)
+        assertFalse(moved.updated(JourneyUpdate(TurnKind.GOAL, destination = DestinationKind.WORK)).destinationConfirmed)
+    }
+
+    @Test fun spokenChoiceRequiresAUniqueLiveReference() {
+        val compared = AssistMemory(recentRides = listOf(a.assistId, b.assistId), lastRecommendation = a.assistId)
+        assertNull(resolveRideChoice(JourneyAction.SELECT_RIDE, emptyList(), compared, listOf(a, b)))
+        assertEquals(b, resolveRideChoice(JourneyAction.SELECT_RIDE, listOf(b.assistId), compared, listOf(a, b)))
+        assertNull(resolveRideChoice(JourneyAction.SELECT_RIDE, listOf(b.assistId), compared, listOf(a)))
+        assertEquals(a, resolveRideChoice(JourneyAction.REJECT_RIDE, emptyList(), compared, listOf(a, b)))
+    }
+
     @Test fun budgetAndAcRequireAnObservedMatchingRide() {
         val preferences = RidePreferences(400, VehiclePreference.CAR, acRequired = true)
         assertEquals(a, cheapestObserved(listOf(a, b, c, a.copy(key = "hidden", targetBounds = null)), preferences))

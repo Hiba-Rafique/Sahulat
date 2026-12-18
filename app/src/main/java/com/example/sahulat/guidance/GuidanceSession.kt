@@ -86,6 +86,11 @@ internal class GuidanceSession {
         }
     }
 
+    fun isDismissed(plan: TaskPlan): Boolean {
+        val target = plan.target ?: return false
+        return dismissedStep == Step(plan.phase, target.target, target.rideKey)
+    }
+
     fun cueFor(plan: TaskPlan): GuidanceCue? {
         if (status != GuidanceStatus.ACTIVE) return null
         val target = plan.target ?: return null

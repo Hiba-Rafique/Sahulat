@@ -8,7 +8,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.UUID
@@ -25,6 +24,7 @@ internal class AssistClient {
     private class AccessDenied : IOException()
     private val executor = Executors.newFixedThreadPool(2)
     @Volatile private var legacyServer: String? = null
+    @Volatile private var nonContextualServer: String? = null
 
     suspend fun ask(
         settings: AssistSettings.Connection,
@@ -41,20 +41,21 @@ internal class AssistClient {
         val future = executor.submit {
             val started = System.nanoTime()
             val reply = try {
-                fun post(extended: Boolean): Pair<Int, JSONObject?> {
+                fun post(extended: Boolean, contextual: Boolean): Pair<Int, JSONObject?> {
                     val path = if (settings.token == null) "/guest/assist" else "/assist"
                     val connection = URI(settings.url + path).toURL().openConnection() as HttpURLConnection
                     activeConnection.set(connection)
                     try {
                         if (!continuation.isActive) throw IOException()
-                        val body = requestBody(requestId, sessionId, version, query, language, screen, memory, extended)
+                        val body = requestBody(requestId, sessionId, version, query, language, screen, memory,
+                            extended, contextual)
                         connection.requestMethod = "POST"
                         connection.connectTimeout = 2_000
-                        connection.readTimeout = 15_000
+                        connection.readTimeout = 7_500
                         connection.instanceFollowRedirects = false
                         connection.doOutput = true
                         connection.setRequestProperty("Content-Type", "application/json")
-                        connection.setRequestProperty("X-Sahulat-Conversation", "2")
+                        connection.setRequestProperty("X-Sahulat-Conversation", if (contextual) "3" else "2")
                         settings.token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
                         val bytes = body.toString().toByteArray(Charsets.UTF_8)
                         connection.setFixedLengthStreamingMode(bytes.size)
@@ -76,16 +77,30 @@ internal class AssistClient {
                         connection.disconnect()
                     }
                 }
-                val extended = (screen.rides.isNotEmpty() || memory.previousAnswer != null) &&
+                val contextual = nonContextualServer != settings.url
+                val extended = (contextual || screen.rides.isNotEmpty() || memory.previousAnswer != null) &&
                     legacyServer != settings.url
-                var (status, response) = post(extended)
-                if (status == 422 && extended && continuation.isActive) {
-                    val retry = post(false)
+                var (status, response) = post(extended, contextual)
+                if (status == 422 && contextual && continuation.isActive) {
+                    val retry = post(extended, false)
                     status = retry.first
                     response = retry.second
-                    if (status == 200) legacyServer = settings.url
+                    if (status == 200) nonContextualServer = settings.url
+                }
+                if (status == 422 && extended && continuation.isActive) {
+                    val retry = post(false, false)
+                    status = retry.first
+                    response = retry.second
+                    if (status == 200) {
+                        legacyServer = settings.url
+                        if (contextual) nonContextualServer = settings.url
+                    }
                 }
                 if (status == 401 || status == 403) throw AccessDenied()
+                if (status == 429) {
+                    if (continuation.isActive) continuation.resume(AssistReply("limited"))
+                    return@submit
+                }
                 if (response == null) {
                     log("AI request " + requestId + " HTTP " + status)
                     throw IOException()
@@ -109,57 +124,11 @@ internal class AssistClient {
         }
     }
 
-    suspend fun fetchSpeech(settings: AssistSettings.Connection, text: String): ByteArray? =
-        suspendCancellableCoroutine { continuation ->
-            val active = AtomicReference<HttpURLConnection?>()
-            val future = executor.submit {
-                val audio = try {
-                    val connection = URI(settings.url + "/speech/urdu").toURL().openConnection() as HttpURLConnection
-                    active.set(connection)
-                    try {
-                        if (!continuation.isActive) throw IOException()
-                        connection.requestMethod = "POST"
-                        connection.instanceFollowRedirects = false
-                        connection.connectTimeout = 1_800
-                        connection.readTimeout = 5_000
-                        connection.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
-                        settings.token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
-                        val bytes = text.toByteArray(Charsets.UTF_8)
-                        connection.doOutput = true
-                        connection.setFixedLengthStreamingMode(bytes.size)
-                        connection.outputStream.use { it.write(bytes) }
-                        if (connection.responseCode != 200 || connection.contentType != "audio/wav") null
-                        else connection.inputStream.use { stream ->
-                            val result = ByteArrayOutputStream()
-                            val chunk = ByteArray(8192)
-                            while (true) {
-                                val count = stream.read(chunk)
-                                if (count < 0) break
-                                if (result.size() + count > 768_000) throw IOException()
-                                result.write(chunk, 0, count)
-                            }
-                            result.toByteArray().takeIf { it.size > 44 && it.decodeToString(0, 4) == "RIFF" }
-                        }
-                    } finally {
-                        active.compareAndSet(connection, null)
-                        connection.disconnect()
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-                if (continuation.isActive) continuation.resume(audio)
-            }
-            continuation.invokeOnCancellation {
-                future.cancel(true)
-                Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { active.get()?.disconnect() })
-            }
-        }
-
     fun close() { executor.shutdownNow() }
 
     private fun requestBody(
         requestId: String, sessionId: String, version: Int, query: String, language: String,
-        screen: AssistContext, memory: AssistMemory, extended: Boolean,
+        screen: AssistContext, memory: AssistMemory, extended: Boolean, contextual: Boolean,
     ) = JSONObject()
         .put("request_id", requestId).put("session_id", sessionId).put("screen_version", version)
         .put("query", query).put("language", language)
@@ -186,7 +155,24 @@ internal class AssistClient {
             .put("clarification", memory.clarification.name)
             .apply {
                 if (extended) memory.previousAnswer?.takeIf(::safeExplanation)?.let { put("previous_answer", it) }
+                if (contextual) put("journey", memory.journeyJson())
             })
+
+    private fun AssistMemory.journeyJson() = JSONObject()
+        .put("active", journey.active)
+        .putNullable("destination", journey.destination?.name)
+        .put("destination_confirmed", journey.destinationConfirmed)
+        .put("destination_observed", journey.destinationObserved)
+        .put("budget_flexible", preferences.budgetFlexible)
+        .put("preferences", JSONArray(journey.preferences.map { it.name }))
+        .putNullable("recommendation", lastRecommendation)
+        .putNullable("ride_choice", journey.rideChoice)
+        .putNullable("rejected_ride", journey.rejectedRide)
+        .put("pending", journey.pending.name)
+        .put("history", JSONArray(journey.history.map {
+            JSONObject().put("kind", it.kind.name).put("intent", it.intent.name).put("screen", it.screen.name)
+                .put("rides", JSONArray(it.rides)).putNullable("control", it.control?.name)
+        }))
 
     private fun parseReply(
         json: JSONObject, request: String, session: String, version: Int,
@@ -203,6 +189,11 @@ internal class AssistClient {
                     rides.length() > 12) {
                     return AssistReply("invalid")
                 }
+                val journey = value.optJSONObject("journey")?.journeyUpdate()
+                val rawRides = List(rides.length()) { rides.opt(it) as? String }
+                val liveRides = rawRides.filterNotNull().filter { id -> screen.rides.any { it.id == id } }.distinct()
+                if (journey?.action in setOf(JourneyAction.SELECT_RIDE, JourneyAction.REJECT_RIDE) &&
+                    rawRides.size != liveRides.size) return AssistReply("invalid")
                 val decision = AssistDecision(
                     enumValueOf(value.getString("intent")),
                     value.enum<GuidanceGoal>("goal"),
@@ -213,13 +204,13 @@ internal class AssistClient {
                     (value.opt("target") as? String)?.let { name ->
                         screen.controls.firstOrNull { it.name == name }
                     },
-                    List(rides.length()) { rides.opt(it) as? String }
-                        .filterNotNull().filter { id -> screen.rides.any { it.id == id } }.distinct(),
+                    liveRides,
                     value.get("cheaper_alternative") as Boolean,
                     enumValueOf(value.getString("clarification")),
                     (value.opt("answer") as? String)?.trim()?.takeIf(::safeExplanation),
                     value.opt("pause_guidance") == true,
                     value.opt("consider_without_ac") == true,
+                    journey = journey,
                 )
                 if (decision.grounded(screen, query)) AssistReply(outcome, decision, value.has("answer"))
                 else AssistReply("invalid")
@@ -231,12 +222,28 @@ internal class AssistClient {
     private fun JSONObject.putNullable(key: String, value: Any?) = put(key, value ?: JSONObject.NULL)
     private fun Fare.json() = JSONObject().put("amount", amount.toPlainString()).put("currency", currency)
         .put("kind", kind.name)
+    private fun JSONObject.journeyUpdate() = JourneyUpdate(
+        kind = enumValueOf(getString("kind")),
+        action = enum<JourneyAction>("action") ?: JourneyAction.NONE,
+        destination = enum<DestinationKind>("destination"),
+        confirmDestination = opt("confirm_destination") == true,
+        preferences = preferences("preferences"),
+        removePreferences = preferences("remove_preferences"),
+        budgetFlexible = opt("budget_flexible") as? Boolean,
+        budgetDelta = opt("budget_delta") as? Int,
+        hypothetical = opt("hypothetical") == true,
+    )
+
+    private fun JSONObject.preferences(key: String): Set<SoftPreference> {
+        val values = optJSONArray(key) ?: return emptySet()
+        return (0 until values.length()).map { enumValueOf<SoftPreference>(values.getString(it)) }.toSet()
+    }
     private inline fun <reified T : Enum<T>> JSONObject.enum(key: String): T? =
         if (isNull(key)) null else enumValueOf<T>(get(key) as String)
 
     private companion object {
         val decisionKeys = setOf("intent", "goal", "budget_pkr", "clear_budget", "vehicle", "ac_required",
             "target", "rides", "cheaper_alternative", "clarification")
-        val optionalDecisionKeys = setOf("answer", "pause_guidance", "consider_without_ac")
+        val optionalDecisionKeys = setOf("answer", "pause_guidance", "consider_without_ac", "journey")
     }
 }

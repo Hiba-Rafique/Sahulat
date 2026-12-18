@@ -6,17 +6,17 @@ import java.util.Locale
 
 private fun phrase(pattern: String) = Regex("(?<![\\p{L}\\p{N}])(?:$pattern)(?![\\p{L}\\p{N}])")
 
-private val locator = phrase("where|which (?:button|control|field)|how (?:do|can|to)|point (?:me to|out)|kidhar|kahan|kaha|kaise|kaisay|kese|کہاں|کیسے|کون سا بٹن")
+private val locator = phrase("where|which (?:button|control|field)|how (?:do|can|to)|point (?:me to|out)|show me|kidhar|kahan|kaha|kaise|kaisay|kese|dikhao|کہاں|کیسے|دکھائیں|دکھاؤ|کون سا بٹن")
 private val hypothetical = phrase("what (?:if|happens)|why|safe(?:ly)?|agar|kyun|kiya hoga|kya hoga|اگر|کیوں|کیا ہو ?گا|محفوظ")
 private val fare = phrase("fare|price|offer|kiray[ae]|کرای[ہے]")
 private val lower = phrase("reduce|lower|decrease|minus|kam|ghata(?:un|na)?|کم|گھٹا(?:ؤں|نا|ئیں)?|مائنس")
 private val higher = phrase("raise|increase|plus|barha(?:un|na)?|بڑھا(?:ؤں|نا|ئیں)?|زیادہ|پلس")
 private val payment = phrase("cash|payment|naq[ad]d?|نقد|کیش|ادائیگی")
 private val pickup = phrase("pick ?up|pickup point|پک اپ|لینے کی جگہ|lene ki jagah")
-private val destination = phrase("destination|manzil|منزل|جانا ہے")
+private val destination = phrase("destination|drop[ -]?off|where to (?:button|field)|manzil|منزل|جانا ہے")
 private val autoAccept = phrase("auto[ -]?accept|آٹو ایکسپٹ|آٹو قبول|خود قبول")
 private val findDrivers = phrase("""find drivers|driver dhoond\w*|ڈرائیور ڈھونڈ\p{L}*""")
-private val which = phrase("which|what options|what (?:rides|cars)|(?:kon|kaun|koun) ?si|کون ?سی|کون ?کون سی")
+private val which = phrase("which|what options|what (?:rides|cars)|(?:kon|kaun|koun) ?si|کون ?سی|کون ?کون سی|کن گاڑیوں")
 private val ac = phrase("""a[ /.-]?c|air.condition\w*|اے سی|ایئر کنڈیشن\p{L}*""")
 private val noAc = phrase("without|no ac|bina|baghair|nahi|بغیر|نہیں")
 private val compare = phrase("""differences?|compar\w*|vs|versus|far[qk]|موازنہ|فرق""")
@@ -24,11 +24,21 @@ private val mini = phrase("mini|منی|مِنی")
 private val rideTopic = phrase("rides?|cars?|gari|gaari|sawari|گاڑی|سواری")
 private val budgetContext = phrase("budget|afford|within|under|up to|at most|max(?:imum)?|rupaye? mein|روپ[ےیہ] (?:میں|تک|سے کم)|بجٹ")
 private val differentLimit = phrase("over|above|at least|more than|exactly|over budget|se zyada|kam az kam|سے زیادہ|کم از کم|پورے")
+private val additionalQuestion = phrase(
+    "and (?:why|what|should|can|how)|but|unless|lekin|aur (?:kyun|kya|kaise)|لیکن|اور (?:کیوں|کیا|کیسے)",
+)
+private val excludesMotorcycle = phrase(
+    "(?:no|without|exclude) (?:a )?(?:bike|moto|motorcycle)|(?:bike|motorcycle) (?:nahi|nahin)|موٹر سائیکل (?:نہیں|کے بغیر)",
+)
+private val carOnly = phrase("cars? only|only cars?|sirf (?:gari|gaari)|صرف گاڑی")
+private val carRequest = phrase("cars?|gari|gaari|گاڑی|گاڑیوں")
+private val unsupportedConstraint = phrase("luggage|wheelchair|seats|passengers|eta|arrival|before|after|nearby|سامان|مسافر|پہنچنے")
 
 internal fun screenQuestion(query: String, screen: SemanticScreen): AssistDecision? {
     val text = query.lowercase(Locale.ROOT).replace('ي', 'ی').replace('ك', 'ک')
         .replace(Regex("[\\u064B-\\u065F\\u0670\\u200C\\u200D]"), "").replace(Regex("\\s+"), " ").trim()
-    if (hypothetical.containsMatchIn(text)) return null
+    if (hypothetical.containsMatchIn(text) || additionalQuestion.containsMatchIn(text) ||
+        unsupportedConstraint.containsMatchIn(text)) return null
     if (locator.containsMatchIn(text)) {
         val topics = buildList {
             if (fare.containsMatchIn(text) && lower.containsMatchIn(text)) add(GuidanceTarget.DECREASE_FARE)
@@ -55,12 +65,48 @@ internal fun screenQuestion(query: String, screen: SemanticScreen): AssistDecisi
         val budget = queryNumbers(text).singleOrNull()?.takeIf { it in 1..1_000_000 }
         if (budget != null) {
             return AssistDecision(AssistIntent.OPTIONS, budgetPkr = budget,
+                vehicle = when {
+                    excludesMotorcycle.containsMatchIn(text) -> VehiclePreference.NO_MOTORCYCLE
+                    carOnly.containsMatchIn(text) || carRequest.containsMatchIn(text) -> VehiclePreference.CAR
+                    else -> null
+                },
                 acRequired = true.takeIf { ac.containsMatchIn(text) && !noAc.containsMatchIn(text) })
         }
     }
     if ((asksWhich || locator.containsMatchIn(text) && rideTopic.containsMatchIn(text)) &&
         ac.containsMatchIn(text) && !noAc.containsMatchIn(text)) {
         return AssistDecision(AssistIntent.AC_LOOKUP)
+    }
+    return null
+}
+
+private val differenceFollowup = Regex(
+    """(?:how much (?:more|less)|what(?:'s| is) the difference|kitn[aei] (?:zyada|ziyada|farq)|کتن[اےی] (?:زیادہ|فرق))""",
+    RegexOption.IGNORE_CASE,
+)
+private val relativeFareQuestion = phrase(
+    "how much (?:more|less)|kitn[aei] (?:zyada|ziyada|kam|farq)|کتن[اےی] (?:زیادہ|کم|فرق)",
+)
+private val otherRideFollowup = Regex(
+    """(?:what about the other (?:one|ride|car)|aur doosr[aiy] wali|اور دوسری والی)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun rideFollowup(query: String, screen: SemanticScreen, memory: AssistMemory): AssistDecision? {
+    val text = query.trim().trimEnd('?', '؟', '.', '۔').lowercase(Locale.ROOT)
+    if (additionalQuestion.containsMatchIn(text)) return null
+    val recent = memory.recentRides.mapNotNull { id ->
+        screen.options.singleOrNull { it.assistId == id && it.targetBounds != null && it.fare != null }
+    }
+    if (recent.size != 2) return null
+    if (differenceFollowup.matches(text) || !hypothetical.containsMatchIn(text) &&
+        relativeFareQuestion.containsMatchIn(text) && (ac.containsMatchIn(text) || mini.containsMatchIn(text))
+    ) return AssistDecision(AssistIntent.SAVINGS, rides = recent.map { it.assistId })
+    if (otherRideFollowup.matches(text)) {
+        val focus = memory.journey.rideChoice ?: memory.lastRecommendation ?: screen.selectedRide?.assistId ?: return null
+        if (recent.none { it.assistId == focus }) return null
+        val alternative = recent.singleOrNull { it.assistId != focus } ?: return null
+        return AssistDecision(AssistIntent.COMFORT, rides = listOf(alternative.assistId))
     }
     return null
 }

@@ -182,7 +182,7 @@
     <string name="voice_install_unavailable">اردو آواز ڈاؤن لوڈ کرنے کے لیے فون کی آواز پڑھنے والی ترتیبات دیکھیں۔</string>
     <string name="ai_settings">آن لائن مدد</string>
     <string name="ai_consent_title">آن لائن مدد استعمال کریں؟</string>
-    <string name="ai_consent">آن لائن مدد میں آپ کا سوال، سامنے کے کرایے اور سواری کی پسند اے آئی کو بھیجی جا سکتی ہے۔ اردو آواز کے لیے وہ الفاظ بھیجے جاتے ہیں جو سنانے ہیں۔ نام، پتا یا فون نمبر نہ بتائیں۔</string>
+    <string name="ai_consent">آن لائن مدد میں آپ کا سوال، سامنے کے کرایے اور سواری کی پسند اے آئی کو بھیجی جا سکتی ہے۔ نام، پتا یا فون نمبر نہ بتائیں۔</string>
     <string name="ai_enable">ہاں، آن لائن مدد لیں</string>
     <string name="ai_turn_off">نہیں، آف لائن رہیں</string>
     <string name="ai_access_denied">اس فون پر آن لائن مدد دستیاب نہیں۔</string>
@@ -268,5 +268,25 @@
     <string name="ai_comparison_no_ac">%1$s میں اے سی نہیں ہے۔</string>
     <string name="ai_comparison_ac_unknown">%1$s میں اے سی ہے یا نہیں، یہ معلوم نہیں۔</string>
     <string name="voice_online_urdu">آن لائن اردو آواز (Aoede)</string>
-    <string name="voice_online_urdu_note">آن لائن مدد کے ساتھ یہ اردو بولتی ہے۔ ضرورت پڑے تو فون کی اردو آواز استعمال ہوگی۔</string>
+    <string name="voice_online_urdu_note">یہ آواز اردو میں ہدایات اور جواب سناتی ہے۔ بولنے کے لیے الفاظ آن لائن جاتے ہیں، پتے نہیں۔ ضرورت پر فون کی آواز استعمال ہوگی۔</string>
+    <string name="voice_private_location">اسکرین پر لکھی جگہ</string>
+    <string name="voice_private_on_screen">تفصیل اسکرین پر دیکھ لیں۔</string>
+    <string name="ai_choice_select">اس گاڑی کی تفصیل دیکھنے کے لیے اسے دبائیں۔</string>
+    <string name="ai_choice_review">یہ گاڑی چنی ہوئی ہے۔ فیصلہ کرنے سے پہلے کرایہ دیکھ لیں۔</string>
+    <string name="ai_review_request_step">اگر یہ تفصیل درست ہے تو درخواست بھیجنے کے لیے ڈرائیور ڈھونڈنے والا بٹن دبائیں۔</string>
+    <string name="assist_less_help">کم ہدایات کے لیے مدد کریں والا موڈ آزمائیں۔</string>
+    <string name="ai_choice_rejected">ٹھیک ہے، اس گاڑی کو چھوڑ دیتے ہیں۔</string>
+    <string name="ai_journey_ended">ٹھیک ہے، میں اس سفر کی رہنمائی روک دیتی ہوں۔</string>
+    <string name="ai_conversation_limit">آن لائن مدد ابھی دستیاب نہیں۔ میں اگلا قدم پھر بھی دکھا سکتی ہوں۔</string>
+    <string name="ai_open_route_for">جہاں جانا ہے وہاں دبائیں، پھر %1$s لکھیں۔</string>
+    <string name="ai_return_to_route">منزل بدلنے کے لیے راستے والی اسکرین پر واپس جائیں۔</string>
+    <string name="ai_reason_cool">اس پر اے سی بھی لکھا ہے، گرمی میں آرام رہے گا۔</string>
+    <string name="ai_reason_comfort">یہ آرام دہ سواریوں کی قسم میں دکھائی دے رہی ہے۔</string>
+    <string name="ai_reason_car">یہ گاڑی ہے، آپ اندر بیٹھ کر جا سکتے ہیں۔</string>
+    <string name="ai_reason_eta">گاڑی پہنچنے کا اندازہ %1$d منٹ دکھ رہا ہے۔</string>
+    <string name="ai_remember_approx_budget">میں تقریباً %1$d روپے کی سواری دیکھوں گی۔</string>
+    <string name="ai_ride_approx_budget">یہ تقریباً %1$d روپے کی ہے، جیسا آپ نے کہا تھا۔</string>
+    <string name="ai_above_approx_budget">یہ آپ کے بتائے ہوئے تقریباً %1$d روپے سے مہنگی ہے۔</string>
+    <string name="ai_budget_scenario">اگر آپ کا بجٹ %1$d روپے ہو، تو یہ صورت بنتی ہے۔</string>
+    <string name="voice_route_then_compare">%1$s منزل لکھنے کے بعد میں کم کرائے والی گاڑی دیکھوں گی۔</string>
 </resources>

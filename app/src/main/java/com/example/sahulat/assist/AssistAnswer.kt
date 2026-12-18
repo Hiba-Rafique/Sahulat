@@ -32,10 +32,13 @@ internal fun answer(
     val mentioned = decision.rides.mapNotNull { id -> screen.options.singleOrNull { it.assistId == id } }
     val recent = memory.recentRides.mapNotNull { id -> visible.singleOrNull { it.assistId == id } }
     val selected = visible.singleOrNull { it.selected }
-    val reference = mentioned.firstOrNull() ?: recent.firstOrNull() ?: selected
+    val choice = visible.singleOrNull { it.assistId == memory.journey.rideChoice }
+    val recommendation = visible.singleOrNull { it.assistId == memory.lastRecommendation }
+    val reference = mentioned.firstOrNull() ?: choice ?: recent.firstOrNull() ?: recommendation ?: selected
     val preferences = memory.preferences
     val cheaperThan = reference.takeIf { decision.cheaperAlternative }
-    val cheapest = cheapestObserved(visible, preferences, cheaperThan)
+    val candidates = visible.filterNot { it.assistId == memory.journey.rejectedRide }
+    val cheapest = recommendedRide(candidates, preferences, memory.journey.preferences, cheaperThan)
     val alternative = if (cheapest == null && cheaperThan != null && preferences.acRequired) {
         cheapestObserved(visible, preferences.copy(acRequired = false), cheaperThan)
     } else null
@@ -88,7 +91,10 @@ internal fun answer(
         AssistIntent.ANSWER -> message(R.string.ai_unavailable)
         AssistIntent.PREFERENCES -> AssistAnswer({ localized ->
             val budget = decision.budgetPkr
-            if (budget != null) localized.getString(R.string.ai_remember_budget, budget)
+            if (budget != null) localized.getString(
+                if (preferences.budgetFlexible) R.string.ai_remember_approx_budget else R.string.ai_remember_budget,
+                budget,
+            )
             else localized.getString(R.string.ai_remember_preference)
         })
         AssistIntent.GUIDE -> AssistAnswer(next)
@@ -112,7 +118,12 @@ internal fun answer(
                 else -> message(R.string.ai_clarify_reference)
             }
         }
-        AssistIntent.REVIEW -> if (inFare) AssistAnswer(review) else message(R.string.ai_no_live_prices)
+        AssistIntent.REVIEW -> if (inFare) {
+            val request = screen.reviewedRequestTarget()
+            AssistAnswer({ localized ->
+                review(localized) + if (request == null) "" else " " + localized.getString(R.string.ai_review_request_step)
+            }, target = request?.target)
+        } else message(R.string.ai_no_live_prices)
         AssistIntent.EXPLAIN -> {
             val control = decision.target
             if (control == null) message(R.string.ai_unavailable) else {
@@ -133,7 +144,7 @@ internal fun answer(
                 quote(context, alternative) + " " + context.getString(
                     if (alternative.airConditioning == AirConditioning.NO) R.string.ai_cheaper_no_ac
                     else R.string.ai_cheaper_ac_unknown,
-                )
+                ) + " " + context.getString(R.string.ai_choice_select)
             }, ride = alternative, references = listOfNotNull(alternative.assistId, reference?.assistId))
             cheapest == null && decision.cheaperAlternative -> message(R.string.ai_no_cheaper)
             cheapest == null -> {
@@ -142,7 +153,8 @@ internal fun answer(
                     references = listOfNotNull(gap.ride?.assistId))
             }
             else -> AssistAnswer({ context ->
-                describeRideRecommendation(context, cheapest, preferences, visible)
+                describeContextualRecommendation(context, cheapest, memory, candidates) + " " +
+                    context.getString(if (cheapest.selected) R.string.ai_choice_review else R.string.ai_choice_select)
             }, ride = cheapest, references = listOfNotNull(cheapest.assistId, reference?.assistId).distinct())
         }
         AssistIntent.WHY_RECOMMEND -> {
@@ -154,7 +166,7 @@ internal fun answer(
                 AssistAnswer({ describeRideGap(it, gap, preferences.budgetPkr) })
             } else {
                 AssistAnswer({ localized ->
-                    val answer = describeRideRecommendation(localized, choice, preferences, visible)
+                    val answer = describeContextualRecommendation(localized, choice, memory, candidates)
                     if (earlier != null && earlier != choice) localized.getString(R.string.ai_ride_changed) + " " + answer
                     else answer
                 }, ride = choice, references = listOf(choice.assistId))
@@ -219,13 +231,31 @@ internal fun answer(
                     if (decision.explanation == null) " " + localized.getString(R.string.ai_price_reason) else ""
             }, references = mentioned.map { it.assistId })
         } else message(R.string.ai_price_reason)
-        AssistIntent.CHOICE -> message(R.string.ai_choice)
+        AssistIntent.CHOICE -> when {
+            mentioned.size != 1 && decision.journey?.action in
+                setOf(JourneyAction.SELECT_RIDE, JourneyAction.REJECT_RIDE) -> message(R.string.ai_clarify_reference)
+            decision.journey?.action == JourneyAction.REJECT_RIDE -> message(R.string.ai_choice_rejected)
+            decision.journey?.action == JourneyAction.SELECT_RIDE -> {
+                val ride = mentioned.single()
+                AssistAnswer({ localized -> quote(localized, ride) + " " + localized.getString(
+                    if (ride.selected) R.string.ai_choice_review else R.string.ai_choice_select,
+                ) }, ride = ride, references = listOf(ride.assistId))
+            }
+            else -> message(R.string.ai_choice)
+        }
         AssistIntent.CLARIFY -> message(clarificationText(decision.clarification))
         AssistIntent.UNAVAILABLE -> message(R.string.ai_unavailable)
         AssistIntent.UNRELATED -> message(R.string.ai_unrelated)
     }
-    val explanation = decision.explanation ?: return facts
-    val showFacts = (decision.intent == AssistIntent.PRICE_REASON &&
+    val hypotheticalBudget = decision.budgetPkr?.takeIf { decision.journey?.hypothetical == true }
+    val explanation = decision.explanation
+    if (hypotheticalBudget != null) return facts.copy(text = { localized ->
+        listOfNotNull(localized.getString(R.string.ai_budget_scenario, hypotheticalBudget), explanation,
+            facts.text(localized)).joinToString(" ")
+    })
+    if (explanation == null) return facts
+    val showFacts = (decision.intent == AssistIntent.CHOICE && decision.journey?.action == JourneyAction.SELECT_RIDE) ||
+        (decision.intent == AssistIntent.PRICE_REASON &&
         (mentioned.any { it.fare != null } || reference?.fare != null)) ||
         (decision.intent == AssistIntent.PREFERENCES && decision.budgetPkr != null) ||
         decision.intent in setOf(AssistIntent.GUIDE, AssistIntent.OPTIONS, AssistIntent.RECOMMEND,
@@ -233,8 +263,36 @@ internal fun answer(
         AssistIntent.REVIEW, AssistIntent.COMFORT, AssistIntent.WHY_RECOMMEND)
     return facts.copy(
         text = { localized -> if (showFacts) "$explanation ${facts.text(localized)}" else explanation },
-        target = decision.target,
+        target = when {
+            decision.intent in setOf(AssistIntent.REVIEW, AssistIntent.RECOMMEND) -> facts.target
+            else -> decision.target ?: facts.target
+        },
     )
+}
+
+internal fun SemanticScreen.reviewedRequestTarget() =
+    controls[GuidanceTarget.FIND_DRIVERS]?.takeIf {
+        screen in setOf(InDriveScreen.FARE_SELECTION, InDriveScreen.RIDE_OPTIONS) &&
+            pickup != null && destination != null && selectedRide != null && currentFare != null
+    }
+
+internal fun describeContextualRecommendation(
+    context: Context, ride: RideOption, memory: AssistMemory, options: List<RideOption>,
+): String {
+    val priorities = memory.journey.preferences
+    val base = describeRideRecommendation(context, ride, memory.preferences, options)
+    return buildList {
+        add(base)
+        if (SoftPreference.COOL in priorities && !memory.preferences.acRequired &&
+            ride.airConditioning == AirConditioning.YES) add(context.getString(R.string.ai_reason_cool))
+        if (SoftPreference.COMFORT in priorities) {
+            if (ride.safeCategory in setOf("COMFORT", "PREMIUM")) add(context.getString(R.string.ai_reason_comfort))
+            else if (ride.vehicle == Vehicle.CAR) add(context.getString(R.string.ai_reason_car))
+        }
+        if (SoftPreference.FAST_PICKUP in priorities) ride.etaMinutes?.let {
+            add(context.getString(R.string.ai_reason_eta, it))
+        }
+    }.joinToString(" ")
 }
 
 internal fun matchingRideOptions(screen: SemanticScreen, preferences: RidePreferences): List<RideOption> =
@@ -253,7 +311,7 @@ internal fun budgetOptionsAnswer(screen: SemanticScreen, preferences: RidePrefer
     val first = options.firstOrNull().takeIf { comparable || options.size == 1 }
     return AssistAnswer({ context ->
         buildList {
-            add(if (budget == null) context.getString(R.string.ai_found_options, options.size)
+            add(if (budget == null || preferences.budgetFlexible) context.getString(R.string.ai_found_options, options.size)
                 else context.getString(R.string.ai_found_budget_options, options.size, budget))
             options.take(4).forEach { ride ->
                 val fare = requireNotNull(ride.fare)
@@ -306,9 +364,13 @@ internal fun describeRideRecommendation(
         val budget = preferences.budgetPkr
         if (budget != null && fare.isRupees) {
             val comparison = fare.amount.compareTo(budget.toBigDecimal())
-            if (comparison <= 0) add(context.getString(
-                if (comparison < 0) R.string.ai_ride_under_budget else R.string.ai_ride_at_budget, budget,
-            ))
+            if (comparison > 0 && preferences.budgetFlexible) {
+                add(context.getString(R.string.ai_above_approx_budget, budget))
+            } else if (comparison <= 0) add(context.getString(when {
+                comparison < 0 -> R.string.ai_ride_under_budget
+                preferences.budgetFlexible -> R.string.ai_ride_approx_budget
+                else -> R.string.ai_ride_at_budget
+            }, budget))
         }
     }.joinToString(" ")
 }

@@ -42,6 +42,7 @@ internal class GuidanceOverlayView(context: Context) : View(context) {
     private var viewport: ScreenBounds? = null
     private var obstacles = emptyList<ScreenBounds>()
     private var footerTop: Int? = null
+    private var showHintCard = true
     private var title = ""
     private var instruction = ""
     private var icon: AssistantIcon? = null
@@ -58,11 +59,13 @@ internal class GuidanceOverlayView(context: Context) : View(context) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
-    fun updateViewport(bounds: ScreenBounds, controls: List<ScreenBounds>, footerTop: Int?) {
-        if (viewport == bounds && obstacles == controls && this.footerTop == footerTop) return
+    fun updateViewport(bounds: ScreenBounds, controls: List<ScreenBounds>, footerTop: Int?, showHintCard: Boolean) {
+        if (viewport == bounds && obstacles == controls && this.footerTop == footerTop &&
+            this.showHintCard == showHintCard) return
         viewport = bounds
         obstacles = controls
         this.footerTop = footerTop
+        this.showHintCard = showHintCard
         invalidate()
     }
 
@@ -176,7 +179,7 @@ internal class GuidanceOverlayView(context: Context) : View(context) {
     }
 
     private fun drawInstruction(canvas: Canvas, safeBottom: Float) {
-        if (title.isEmpty() && instruction.isEmpty()) {
+        if (!showHintCard || title.isEmpty() && instruction.isEmpty()) {
             drawStandaloneArrow(canvas, safeBottom)
             return
         }

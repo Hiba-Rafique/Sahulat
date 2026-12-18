@@ -30,6 +30,7 @@ internal object LocalVoiceIntent {
     private val marks = Regex("\\p{M}+")
     private val destinationPatterns = listOf(
         Regex("^(?:i (?:want|need) to go to|take me to) (.+)$", RegexOption.IGNORE_CASE),
+        Regex("^(?:i (?:want|need) to go|take me) (home)$", RegexOption.IGNORE_CASE),
         Regex("^(?:mujhe|muje|mujhay|hamen|hume) (.+?) (?:jana|jaana)(?: hai| he| hy)?$", RegexOption.IGNORE_CASE),
         Regex("^(?:مجھے|ہمیں) (.+?) (?:جانا|پہنچنا) ہے$"),
     )

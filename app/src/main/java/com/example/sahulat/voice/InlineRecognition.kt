@@ -2,6 +2,7 @@ package com.example.sahulat.voice
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -65,7 +66,7 @@ internal class InlineRecognition(private val context: Context) {
             timeout = Runnable { fail(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }.also {
                 handler.postDelayed(it, 15_000L)
             }
-            voice.startListening(recognizerRequest(language))
+            voice.startListening(recognizerRequest(language, context))
         } catch (_: RuntimeException) {
             cancel()
             failed(SpeechRecognizer.ERROR_CLIENT, ready)
@@ -82,10 +83,13 @@ internal class InlineRecognition(private val context: Context) {
     }
 }
 
-internal fun recognizerRequest(language: VoiceLanguage) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+internal fun recognizerRequest(language: VoiceLanguage, context: Context) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag)
     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+    if (context.getSystemService(ConnectivityManager::class.java).activeNetwork == null) {
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+    }
     if (Build.VERSION.SDK_INT >= 34) {
         putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
         putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,

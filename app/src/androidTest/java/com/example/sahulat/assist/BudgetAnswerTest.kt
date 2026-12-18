@@ -28,6 +28,49 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class BudgetAnswerTest {
+    @Test fun budgetAndVehicleConstraintSurviveRouteAndGroundTheContextualAnswer() {
+        val local = requireNotNull(offlineDecision(
+            "My budget is around 650 rupees, and a motorcycle won't work.", AssistMemory(),
+        ))
+        val memory = AssistMemory(preferences = RidePreferences().applyRequest(local))
+        val bike = ride("Moto", 375, Vehicle.MOTORCYCLE, AirConditioning.NO)
+        val basic = ride("Mini", 565, Vehicle.CAR, AirConditioning.NO)
+        val cooled = ride("Ride A/C", 635, Vehicle.CAR, AirConditioning.YES)
+        val context = SemanticScreen(emptyMap(), options = listOf(bike, basic, cooled),
+            recognition = ScreenRecognition(InDriveScreen.FARE_SELECTION, 100))
+        val withHeat = memory.copy(journey = memory.journey.copy(preferences = setOf(SoftPreference.COOL)))
+        val recommendation = answer(AssistDecision(AssistIntent.RECOMMEND), context, withHeat,
+            AssistanceMode.ASSIST, next = { error("Already on fares") }, review = { error("Not selected") })
+        assertEquals(cooled.assistId, recommendation.ride?.assistId)
+        assertTrue(recommendation.text(contextFor(Locale.US)).contains("Tap this ride"))
+        assertTrue(recommendation.text(contextFor(Locale.forLanguageTag("ur-PK"))).contains("۶۳۵") ||
+            recommendation.text(contextFor(Locale.forLanguageTag("ur-PK"))).contains("635"))
+        val following = withHeat.copy(recentRides = listOf(cooled.assistId, basic.assistId),
+            lastRecommendation = cooled.assistId)
+        val compare = requireNotNull(rideFollowup("How much more?", context, following))
+        val answer = answer(compare, context, following, AssistanceMode.ASSIST,
+            next = { error("Unexpected navigation") }, review = { error("Unexpected review") })
+        assertTrue(answer.text(contextFor(Locale.US)).contains("70"))
+        assertEquals(compare, rideFollowup("A/C wali mein kitna zyada dena hoga?", context, following))
+        assertEquals(basic.assistId,
+            rideFollowup("What about the other one?", context, following)?.rides?.singleOrNull())
+        assertNull(rideFollowup("What about the other one?", context.copy(options = listOf(cooled)), following))
+    }
+
+    @Test fun confirmedSpokenChoicePointsAtTheRideAndCanBeReviewed() {
+        val mini = ride("Mini", 580, Vehicle.CAR, AirConditioning.UNKNOWN)
+        val screen = SemanticScreen(emptyMap(), options = listOf(mini),
+            recognition = ScreenRecognition(InDriveScreen.FARE_SELECTION, 100))
+        val decision = AssistDecision(AssistIntent.CHOICE, rides = listOf(mini.assistId),
+            journey = JourneyUpdate(TurnKind.CHOICE, JourneyAction.SELECT_RIDE))
+        val reply = answer(decision, screen, AssistMemory(), AssistanceMode.ASSIST,
+            next = { error("Unexpected navigation") }, review = { error("Unexpected review") })
+        assertEquals(mini.targetBounds, reply.ride?.target()?.bounds)
+        assertTrue(reply.text(contextFor(Locale.US)).contains("Tap this ride"))
+        assertTrue(reply.text(contextFor(Locale.forLanguageTag("ur-PK"))).contains("تفصیل"))
+        assertFalse(mini.selected)
+    }
+
     @Test fun languageVariantsResolveTheSameControlAndRideCardBounds() {
         val minus = ScreenBounds(20, 420, 68, 468)
         val area = ScreenBounds(0, 0, 400, 800)
