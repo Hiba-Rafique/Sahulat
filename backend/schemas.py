@@ -34,6 +34,17 @@ UNVERIFIED_OUTCOME = re.compile(
     r"|(?:منسوخ|دوبارہ|پیش\s?کش|کرای[ہے]).{0,32}(?:کرن[ای]|دین[ای])\s+(?:ہو\s?گ[یای]|پڑے گ[یای])",
     re.IGNORECASE,
 )
+UNSEEN_SCREEN = re.compile(
+    r"\b(?:your|this|the current) screen (?:shows|has|displays|contains)\b"
+    r"|(?:اسکرین|سکرین) (?:کے )?(?:اوپر|نیچے|دائیں|بائیں)"
+    r"|(?:اوپر|نیچے|دائیں|بائیں).{0,24}(?:بٹن|نقشہ|خانہ).{0,16}(?:موجود|دکھ|نظر)",
+    re.IGNORECASE,
+)
+UI_LABEL = re.compile(r"\b(?:screen|map|tab|button|menu|field|box|icon|control)\b", re.IGNORECASE)
+UI_LOCATION = re.compile(
+    r"\b(?:(?:at|near|along|in|on) (?:the )?(?:top|bottom|left|right)|you (?:can|will|should) see)\b",
+    re.IGNORECASE,
+)
 
 
 def safe_explanation(text, language=None):
@@ -354,8 +365,13 @@ def grounded(decision: Decision, request: AssistRequest) -> bool:
 def validate_decision(decision: Decision, request: AssistRequest):
     context = request.context
     if context.screen_items or context.screen == "UNKNOWN":
+        answer = checked_explanation(decision.answer, request.language) if decision.answer else None
+        if not context.screen_items and answer and (
+            UNSEEN_SCREEN.search(answer) or UI_LABEL.search(answer) and UI_LOCATION.search(answer)
+        ):
+            return Decision(), ["unobserved_screen_claim"]
         return Decision(
-            answer=checked_explanation(decision.answer, request.language) if decision.answer else None,
+            answer=answer,
             screen_ref=decision.screen_ref if general_target_valid(decision.screen_ref, context.screen_items or []) else None,
         ), []
     spoken_delta = relative_budget(request)

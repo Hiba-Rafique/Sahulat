@@ -110,6 +110,17 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((outcome, reply.intent, reply.screen_ref, reply.goal), ("ok", "ANSWER", None, None))
         self.assertEqual((trace["provider"], trace["attempts"]), ("groq", 2))
 
+    def test_unknown_screen_rejects_invented_layout_but_accepts_general_advice(self):
+        data = contextual_question()
+        data["context"].update(screen="UNKNOWN", controls=[])
+        request = AssistRequest.model_validate(data)
+        guessed, repairs = validate_decision(Decision(answer="The pickup box is at the top."), request)
+        self.assertFalse(grounded(guessed, request))
+        self.assertEqual(repairs, ["unobserved_screen_claim"])
+        uncertainty = Decision(answer="I can help you work it out. What labels do you see?")
+        checked, _ = validate_decision(uncertainty, request)
+        self.assertEqual(checked.answer, uncertainty.answer)
+
     async def test_general_screen_uses_the_same_provider_fallback_with_compact_evidence(self):
         data = contextual_question()
         data["query"] = "Where is dark mode?"
