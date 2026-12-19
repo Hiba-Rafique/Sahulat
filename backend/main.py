@@ -17,6 +17,7 @@ from schemas import AssistRequest, PRIVATE_QUERY
 from urdu_voice import configured_voice
 
 MAX_BODY = 12_288
+CONVERSATION_API = 4
 
 
 def timing(name, default, minimum, maximum):
@@ -62,6 +63,7 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
         if not authorized(request):
             return {"status": "ok"}
         return {"status": "ok", "revision": os.getenv("RENDER_GIT_COMMIT"),
+                "conversation_api": CONVERSATION_API, "guest_help": app.state.guest_help,
                 "providers": await app.state.router.availability(),
                 "cooldowns": await app.state.router.cooldown_details(),
                 "urdu_voice": app.state.urdu_voice.diagnostics()}
@@ -180,18 +182,25 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
                 raise HTTPException(422, "Invalid request") from None
 
             version = request.headers.get("X-Sahulat-Conversation")
+            trace = {}
             if PRIVATE_QUERY.search(question.query):
                 outcome, decision = "private", None
             else:
                 if guest:
                     claim_guest_slot(request.client.host if request.client else "",
-                                     version == "3" and question.memory.journey is not None)
+                                     version in {"3", "4"} and question.memory.journey is not None)
 
-                outcome, decision = await while_connected(request, app.state.router.assist(question))
-            conversation = version in {"2", "3"}
+                traced = getattr(app.state.router, "assist_traced", None)
+                operation = traced(question, trace) if traced else app.state.router.assist(question)
+                outcome, decision = await while_connected(request, operation)
+            conversation = version in {"2", "3", "4"}
             payload = {"request_id": question.request_id, "session_id": question.session_id,
                     "screen_version": question.screen_version, "outcome": outcome,
-                    "decision": response_decision(decision, conversation, version == "3")}
+                    "decision": response_decision(decision, conversation, version in {"3", "4"},
+                                                  question.context.screen_items is not None)}
+            if version == "4" or request.headers.get("X-Sahulat-Trace") == "1":
+                payload["conversation_api"] = CONVERSATION_API
+                payload["diagnostics"] = trace
             if (conversation and question.language == "ur-PK" and request.headers.get("X-Sahulat-Urdu-Voice") == "1"
                     and decision and decision.answer and decision.intent in {"ANSWER", "EXPLAIN", "CONTEXT_HELP"}):
                 ticket = app.state.urdu_voice.issue(decision.answer, guest=guest)
@@ -202,12 +211,15 @@ def create_app(router=None, *, token=None, requests_per_minute=20, concurrency=4
     return app
 
 
-def response_decision(decision, conversation, contextual=False):
+def response_decision(decision, conversation, contextual=False, general=False):
     if decision is None:
         return None
     if conversation:
-        return decision.model_dump(mode="json", exclude=set() if contextual else {"journey"})
-    data = decision.model_dump(mode="json", exclude={"answer", "pause_guidance", "consider_without_ac", "journey"})
+        excluded = set() if contextual else {"journey"}
+        if not general:
+            excluded.add("screen_ref")
+        return decision.model_dump(mode="json", exclude=excluded)
+    data = decision.model_dump(mode="json", exclude={"answer", "pause_guidance", "consider_without_ac", "journey", "screen_ref"})
     if data["intent"] in {"ANSWER", "PREFERENCES"}:
         data["intent"] = "UNAVAILABLE"
     return data

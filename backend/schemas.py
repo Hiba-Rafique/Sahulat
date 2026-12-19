@@ -7,6 +7,7 @@ Control = Literal["PICKUP", "DESTINATION", "FROM", "TO", "CURRENT_FARE", "INCREA
                   "DECREASE_FARE", "RIDE_CARD", "PAYMENT", "AUTO_ACCEPT", "FIND_DRIVERS"]
 Goal = Literal["BOOK", "CHEAPEST_RIDE", "AFFORDABLE_CAR", "AC_CAR", "UNDERSTAND", "REVIEW"]
 RideId = Annotated[str, StringConstraints(pattern=r"^r[0-9a-f]{8}$")]
+ScreenRef = Annotated[str, StringConstraints(pattern=r"^e[0-9a-f]{12}$")]
 Money = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,9}(\.[0-9]{1,2})?$")]
 Currency = Literal["Rs", "PKR", "USD", "EUR", "GBP", "AED", "INR", "BDT"]
 Budget = Annotated[int, Field(ge=1, le=1_000_000)]
@@ -212,6 +213,11 @@ class Ride(StrictModel):
     eta_minutes: Annotated[int, Field(ge=0, le=180)] | None = None
 
 
+class ConversationTurn(StrictModel):
+    question: Annotated[str, StringConstraints(min_length=1, max_length=240)]
+    answer: Annotated[str, StringConstraints(min_length=1, max_length=480)]
+
+
 class Memory(StrictModel):
     budget_pkr: Budget | None
     vehicle: Literal["ANY", "CAR", "MOTORCYCLE", "NO_MOTORCYCLE"]
@@ -221,10 +227,44 @@ class Memory(StrictModel):
     clarification: Literal["NONE", "BUDGET", "VEHICLE", "AC", "REFERENCE"]
     previous_answer: Annotated[str, StringConstraints(max_length=480)] | None = None
     journey: JourneyMemory | None = None
+    turns: Annotated[list[ConversationTurn], Field(max_length=4)] | None = None
+
+
+ScreenTopic = Literal["BACK", "CLOSE", "CONTINUE", "DONE", "SEARCH", "SETTINGS", "SUPPORT", "LANGUAGE",
+                      "APPEARANCE", "LIGHT_THEME", "DARK_THEME", "SYSTEM_THEME", "PAYMENT", "DISPLAYED_FARE", "RECEIPT",
+                      "NOTIFICATIONS", "PICKUP", "DESTINATION", "MENU", "CANCEL", "CONTACT", "SHARE",
+                      "OFFERS", "SEARCHING", "ASSIGNED", "APPROACHING", "ARRIVED", "ACTIVE", "CANCELLED",
+                      "COMPLETED", "NO_RESULTS"]
+
+
+class ScreenItem(StrictModel):
+    id: ScreenRef
+    topic: ScreenTopic
+    role: Literal["HEADING", "TEXT", "BUTTON", "FIELD", "TOGGLE"]
+    enabled: bool
+    selected: bool
+    pointable: bool
+    group: Annotated[int, Field(ge=1, le=512)] | None = None
+    pickup_minutes: Annotated[int, Field(ge=1, le=180)] | None = None
+    fare_pkr: Annotated[int, Field(ge=0, le=999999)] | None = None
+
+    @field_validator("pickup_minutes")
+    @classmethod
+    def pickup_value_only(cls, value, info):
+        if value is not None and info.data.get("topic") != "PICKUP":
+            raise ValueError("Unexpected displayed value")
+        return value
+
+    @field_validator("fare_pkr")
+    @classmethod
+    def fare_value_only(cls, value, info):
+        if value is not None and info.data.get("topic") != "DISPLAYED_FARE":
+            raise ValueError("Unexpected displayed fare")
+        return value
 
 
 class Screen(StrictModel):
-    screen: Literal["HOME", "ROUTE_SELECTION", "FARE_SELECTION", "RIDE_OPTIONS"]
+    screen: Literal["HOME", "ROUTE_SELECTION", "FARE_SELECTION", "RIDE_OPTIONS", "UNKNOWN"]
     phase: Literal["WAITING", "SET_ROUTE", "CHECK_PICKUP", "ENTER_DESTINATION",
                    "COMPARE_RIDES", "REVIEW_RIDE", "EXPLAIN_SCREEN"]
     goal: Goal
@@ -235,6 +275,8 @@ class Screen(StrictModel):
     current_fare: Fare | None
     payment: Literal["CASH", "CARD", "DIGITAL"] | None
     auto_accept: bool | None
+    screen_items: Annotated[list[ScreenItem], Field(min_length=1, max_length=16)] | None = None
+    screen_age_ms: Annotated[int, Field(ge=0, le=3000)] | None = None
 
 
 class AssistRequest(StrictModel):
@@ -262,11 +304,17 @@ class Decision(StrictModel):
     pause_guidance: bool = False
     consider_without_ac: bool = False
     journey: JourneyUpdate | None = None
+    screen_ref: ScreenRef | None = None
 
     @field_validator("target", mode="before")
     @classmethod
     def optional_target(cls, value):
         return value if value in get_args(Control) else None
+
+    @field_validator("screen_ref", mode="before")
+    @classmethod
+    def optional_screen_ref(cls, value):
+        return value if isinstance(value, str) and re.fullmatch(r"e[0-9a-f]{12}", value) else None
 
     @field_validator("rides", mode="before")
     @classmethod
@@ -278,6 +326,12 @@ class Decision(StrictModel):
 
 def grounded(decision: Decision, request: AssistRequest) -> bool:
     context = request.context
+    if context.screen_items or context.screen == "UNKNOWN":
+        return (decision.intent in {"ANSWER", "CONTEXT_HELP"} and decision.answer is not None
+                and decision.target is None and not decision.rides and decision.journey is None
+                and general_target_valid(decision.screen_ref, context.screen_items or []))
+    if decision.screen_ref is not None:
+        return False
     rides = {ride.id for ride in context.rides}
     digits = set(query_amounts(request.query))
     journey = decision.journey
@@ -299,6 +353,11 @@ def grounded(decision: Decision, request: AssistRequest) -> bool:
 
 def validate_decision(decision: Decision, request: AssistRequest):
     context = request.context
+    if context.screen_items or context.screen == "UNKNOWN":
+        return Decision(
+            answer=checked_explanation(decision.answer, request.language) if decision.answer else None,
+            screen_ref=decision.screen_ref if general_target_valid(decision.screen_ref, context.screen_items or []) else None,
+        ), []
     spoken_delta = relative_budget(request)
     budget = stated_budget(request.query) if spoken_delta is None else None
     ride_ids = {ride.id for ride in context.rides}
@@ -377,9 +436,7 @@ def validate_decision(decision: Decision, request: AssistRequest):
     if changes.get("intent", decision.intent) == "EXPLAIN" and changes.get("target", decision.target) is None:
         target = next((value for value in (context.focused, request.memory.recent_control)
                        if value is not None and value in context.controls), None)
-        if request.memory.journey is not None and target is not None:
-            changes["target"] = target
-        elif changes.get("answer", decision.answer) is not None:
+        if changes.get("answer", decision.answer) is not None:
             changes.update(intent="ANSWER", clarification="NONE")
         elif decision.answer is not None and available_rides:
             changes.update(intent="PRICE_REASON", clarification="NONE")
@@ -394,13 +451,31 @@ def validate_decision(decision: Decision, request: AssistRequest):
         changes.update(intent="RECOMMEND", rides=[], target=None)
     if changes.get("intent", decision.intent) == "CLARIFY" and changes.get("clarification", decision.clarification) == "NONE":
         changes["intent"] = "ANSWER" if changes.get("answer", decision.answer) else "CONTEXT_HELP"
+    if changes.get("intent", decision.intent) in {"UNAVAILABLE", "UNRELATED"} and changes.get("answer", decision.answer):
+        changes.update(intent="ANSWER", rides=[], target=None, journey=None)
     return decision.model_copy(update=changes), sorted(changes)
 
 
-def provider_schema(contextual=False):
+def general_target_valid(reference, items):
+    if reference is None:
+        return True
+    matches = [item for item in items if item.id == reference]
+    return (len(matches) == 1 and matches[0].enabled and matches[0].pointable
+            and matches[0].role in {"BUTTON", "FIELD", "TOGGLE"}
+            and matches[0].topic not in {"CANCEL", "CONTACT", "SHARE", "PAYMENT"}
+            and sum(item.topic == matches[0].topic and item.role == matches[0].role for item in items) == 1)
+
+
+def provider_schema(contextual=False, general=False):
     schema = Decision.model_json_schema()
+    answer = schema["properties"].pop("answer")
+    if general:
+        schema["properties"] = {"answer": answer, "screen_ref": schema["properties"]["screen_ref"]}
+        schema.pop("$defs", None)
+    else:
+        schema["properties"].pop("screen_ref")
     if not contextual:
-        schema["properties"].pop("journey")
+        schema["properties"].pop("journey", None)
         schema.get("$defs", {}).pop("JourneyUpdate", None)
     # Use the portable subset shared by both providers. Pydantic checks the full constraints.
     def clean(value):
@@ -413,4 +488,13 @@ def provider_schema(contextual=False):
                 del result["$defs"]
             return result
         return [clean(item) for item in value] if isinstance(value, list) else value
-    return clean(schema)
+    if general:
+        return clean(schema)
+    definitions = schema.pop("$defs", None)
+    envelope = {"type": "object", "additionalProperties": False, "properties": {
+        "answer": answer,
+        "guidance": {"anyOf": [schema, {"type": "null"}]},
+    }}
+    if definitions:
+        envelope["$defs"] = definitions
+    return clean(envelope)
