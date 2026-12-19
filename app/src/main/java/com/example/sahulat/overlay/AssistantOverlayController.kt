@@ -123,6 +123,9 @@ import com.example.sahulat.guidance.TaskPlan
 import com.example.sahulat.ui.AssistantIcon
 import com.example.sahulat.voice.SpeechAvailability
 import com.example.sahulat.voice.InlineRecognition
+import com.example.sahulat.voice.WakePhrase
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import com.example.sahulat.voice.VoiceActivity
 import com.example.sahulat.voice.VoiceLanguageMode
 import com.example.sahulat.voice.explicitLanguageRequest
@@ -194,6 +197,7 @@ internal class AssistantOverlayController(
     private var requestedDestination: String? = null
     private val onlineSettings = AssistSettings(service)
     private val inlineVoice = InlineRecognition(service)
+    private var wakeJob: Job? = null
     private var transcript: String? = null
     private var replyBeforeMic: Pair<String, VoiceLanguage>? = null
     private var replyLanguage: VoiceLanguage? = null
@@ -725,10 +729,39 @@ internal class AssistantOverlayController(
         positionPanel(view)
         if (addWindow(view, panelParams, "panel")) {
             panel = view
+            listenForWakePhrase()
         } else {
             panelBounds = null
         }
         updateGraphicsViewport()
+    }
+
+    private fun canWake() = panel?.isShown == true && viewport != null && !voiceActivityOpen &&
+        !inlineVoice.active && !speech.hasPendingAudio && pendingVoice == null && assistJob?.isActive != true &&
+        service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun listenForWakePhrase() {
+        if (!WakePhrase.enabled(service)) return
+        val templates = WakePhrase.load(service)
+        if (templates.isEmpty()) return
+        wakeJob = assistScope.launch {
+            while (panel != null) {
+                delay(300)
+                if (!canWake()) continue
+                val capture = async {
+                    try { WakePhrase.listen(templates, enroll = false) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: RuntimeException) { null }
+                }
+                while (!capture.isCompleted && canWake()) delay(100)
+                if (!canWake()) {
+                    capture.cancelAndJoin()
+                    continue
+                }
+                if (capture.await() == null) break
+                beginVoiceInput(false, null, null)
+            }
+        }
     }
 
     private fun updatePanel() {
@@ -782,6 +815,20 @@ internal class AssistantOverlayController(
     }
 
     private fun openVoiceInput(text: Boolean = false, draft: String? = null, recognitionLanguage: VoiceLanguage? = null) {
+        val listener = wakeJob
+        if (listener?.isActive == true) {
+            val currentPanel = panel
+            assistScope.launch {
+                listener.cancelAndJoin()
+                if (panel !== currentPanel || viewport == null || wakeJob !== listener) return@launch
+                wakeJob = null
+                beginVoiceInput(text, draft, recognitionLanguage)
+                if (panel != null) listenForWakePhrase()
+            }
+        } else beginVoiceInput(text, draft, recognitionLanguage)
+    }
+
+    private fun beginVoiceInput(text: Boolean, draft: String?, recognitionLanguage: VoiceLanguage?) {
         val useInline = !text &&
             service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         speech.stop()
@@ -1727,6 +1774,8 @@ internal class AssistantOverlayController(
     }
 
     private fun closePanel() {
+        wakeJob?.cancel()
+        wakeJob = null
         removeWindow(panel, "panel")
         panel = null
         panelBounds = null

@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     voiceSettings = {
+                        com.example.sahulat.voice.WakePhraseSettings(this)
                         OutlinedButton(
                             onClick = {
                                 startActivity(Intent(this, VoiceActivity::class.java)

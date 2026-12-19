@@ -63,6 +63,7 @@ internal class VoiceSpeech(
     }
     private var nextId = 0
     private var queuedSpeech: Pair<String, Long>? = null
+    val hasPendingAudio get() = queuedSpeech != null || pending != null || engine?.isSpeaking == true
     private var conversationId: String? = null
     private var playingStep: Any? = null
     val conversationPlaying get() = conversationId != null || pending?.first?.conversation == true
