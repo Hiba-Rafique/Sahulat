@@ -8,6 +8,7 @@ import java.util.Locale
 internal enum class Vehicle { MOTORCYCLE, CAR, UNKNOWN }
 internal enum class AirConditioning { YES, NO, UNKNOWN }
 internal enum class PaymentMethod { CASH, CARD, DIGITAL }
+internal enum class PastTripStatus { COMPLETED, CANCELLED }
 
 internal data class RideOption(
     val key: String,
@@ -33,6 +34,11 @@ internal data class SemanticScreen(
     val autoAccept: Boolean? = null,
     val recognition: ScreenRecognition = ScreenRecognition(InDriveScreen.UNKNOWN, 0),
     val fareFooterTop: Int? = null,
+    val availablePayments: Set<GuidanceTarget> = emptySet(),
+    val selectedPayment: GuidanceTarget? = null,
+    val morePassengers: Boolean? = null,
+    val dismissControls: List<ScreenBounds> = emptyList(),
+    val pastTripStatus: PastTripStatus? = null,
 ) {
     val screen: InDriveScreen get() = recognition.screen
     val selectedRide: RideOption? get() = options.singleOrNull { it.selected }

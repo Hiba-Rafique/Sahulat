@@ -60,22 +60,22 @@ internal fun VoiceSettings(
             Text(stringResource(R.string.voice_settings), style = MaterialTheme.typography.titleLarge)
             Text(stringResource(R.string.voice_language))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VoiceLanguage.entries.forEach { language ->
-                    val current = language == preferences.language
+                VoiceLanguageMode.entries.forEach { mode ->
+                    val current = mode == preferences.languageMode
                     val button = Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = current }
-                    val label = stringResource(if (language == VoiceLanguage.ENGLISH) R.string.voice_english else R.string.voice_urdu)
+                    val label = stringResource(mode.label)
                     if (current) {
                         Button(onClick = {}, modifier = button) { Text(label) }
                     } else {
                         OutlinedButton(onClick = {
-                            preferences.language = language
+                            preferences.languageMode = mode
                             changeLanguage()
                         }, modifier = button) { Text(label) }
                     }
                 }
             }
             Text(stringResource(availability.label(preferences.language)))
-            if (preferences.language == VoiceLanguage.URDU &&
+            if (preferences.languageMode != VoiceLanguageMode.ENGLISH &&
                 availability in setOf(SpeechAvailability.ENGLISH_ONLY, SpeechAvailability.UNAVAILABLE)
             ) {
                 OutlinedButton(onClick = installVoice, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {

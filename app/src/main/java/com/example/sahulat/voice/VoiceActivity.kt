@@ -43,6 +43,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.sahulat.R
 import com.example.sahulat.assist.AssistSettings
 import com.example.sahulat.assist.OnlineSettings
@@ -85,7 +87,8 @@ class VoiceActivity : ComponentActivity() {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, (resources.displayMetrics.density * 330).toInt())
         } else enableEdgeToEdge()
         assistSettings = AssistSettings(this)
-        language = VoicePreferences(this).language
+        val preferences = VoicePreferences(this)
+        language = recognitionLanguage(intent.getStringExtra(RECOGNITION_LANGUAGE)) ?: preferences.language
         val settingsOnly = intent.getBooleanExtra(OPEN_ONLINE_SETTINGS, false)
         textMode = intent.getBooleanExtra(OPEN_TEXT, false)
         question = intent.getStringExtra(OPEN_DRAFT).orEmpty().take(240)
@@ -237,7 +240,8 @@ class VoiceActivity : ComponentActivity() {
                     }
                 }
             })
-            service.startListening(recognizerRequest(language, this))
+            service.startListening(recognizerRequest(language, this,
+                VoicePreferences(this).languageMode == VoiceLanguageMode.AUTOMATIC))
             handler.postDelayed(timeout, 15_000L)
         } catch (_: RuntimeException) {
             fail(R.string.voice_failed)
@@ -255,14 +259,16 @@ class VoiceActivity : ComponentActivity() {
     }
 
     private fun submitQuestion() {
-        val online = assistSettings.connection() != null && localIntent(question) == VoiceIntent.Unknown &&
-            mayShareQuery(question)
+        val online = assistSettings.connection() != null && mayShareQuery(question)
         deliver(online)
     }
 
     private fun deliver(share: Boolean) {
         if (isSuccessful || question.isBlank() || share && !mayShareQuery(question)) return
         isSuccessful = true
+        if (textMode || reviewing) {
+            WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
+        }
         receiver?.send(RESULT_OK, Bundle().apply {
             putString(RESULT_TEXT, question)
             putBoolean(RESULT_SHARE, share)
@@ -296,6 +302,7 @@ class VoiceActivity : ComponentActivity() {
         internal const val OPEN_TEXT = "voice_open_text"
         internal const val OPEN_ONLINE_SETTINGS = "voice_online_settings"
         internal const val OPEN_DRAFT = "voice_open_draft"
+        internal const val RECOGNITION_LANGUAGE = "voice_recognition_language"
         internal const val MIC_DIALOG = "voice_mic_dialog"
     }
 }

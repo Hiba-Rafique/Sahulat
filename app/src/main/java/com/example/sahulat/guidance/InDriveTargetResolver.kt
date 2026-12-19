@@ -8,22 +8,28 @@ import java.util.Locale
 internal object InDriveTargetResolver {
     private val whitespace = Regex("[\\s\\u00A0]+")
 
-    fun resolve(snapshot: ScreenSnapshot, viewport: ScreenBounds): Map<GuidanceTarget, ResolvedTarget> {
+    fun resolve(
+        snapshot: ScreenSnapshot,
+        viewport: ScreenBounds,
+        targets: Set<GuidanceTarget> = PassengerScreens.bookingControls,
+    ): Map<GuidanceTarget, ResolvedTarget> {
+        if (targets.isEmpty()) return emptyMap()
         val visibleArea = snapshot.windowBounds.intersect(viewport) ?: return emptyMap()
         val matches = mutableMapOf<GuidanceTarget, Pair<Int, ResolvedTarget>>()
+        val ambiguous = mutableSetOf<GuidanceTarget>()
         snapshot.nodes.forEachIndexed { index, node ->
             if (!node.isVisibleToUser || !node.isEnabled || node.bounds.intersect(visibleArea) == null) {
                 return@forEachIndexed
             }
             val id = node.resourceId?.substringAfterLast('/')?.lowercase(Locale.ROOT)
             val labels = listOfNotNull(node.text, node.contentDescription, node.hint).map(::normalize)
-            for (target in GuidanceTarget.entries) {
+            for (target in targets) {
                 val byId = id != null && id in target.resourceIds
                 val byLabel = labels.any {
                     it in target.labels ||
                         (target == GuidanceTarget.CURRENT_FARE && it.startsWith("current fare:"))
                 }
-                if (!byId && !byLabel) continue
+                if ((!byId && !byLabel) || !PassengerScreens.belongsToControl(target, index, snapshot.nodes)) continue
 
                 val controlIndex = if (!target.requiresControl) index else
                     findControl(index, snapshot.nodes, visibleArea) ?: continue
@@ -33,14 +39,23 @@ internal object InDriveTargetResolver {
                 ) continue
 
                 val bounds = control.bounds.intersect(visibleArea) ?: continue
+                if (!target.onlineSupported && (bounds.width * 2 < control.bounds.width ||
+                        bounds.height * 2 < control.bounds.height)
+                ) continue
+                if (PassengerScreens.isDrawerRow(target) && bounds.width * 3 < visibleArea.width) continue
                 val score = (if (byId) 4 else 0) + (if (control === node) 2 else 0) +
                     (if (control.isEditable) 1 else 0)
-                if (score > (matches[target]?.first ?: -1)) {
-                    matches[target] = score to ResolvedTarget(target, bounds, control.isFocused, index)
+                val previous = matches[target]
+                if (score > (previous?.first ?: -1)) {
+                    matches[target] = score to ResolvedTarget(target, bounds, control.isFocused, index,
+                        isSelected = node.isSelected || control.isSelected || node.checked == true || control.checked == true)
+                    ambiguous.remove(target)
+                } else if (!target.onlineSupported && previous?.first == score && previous.second.bounds != bounds) {
+                    ambiguous.add(target)
                 }
             }
         }
-        return matches.mapValues { it.value.second }
+        return matches.filterKeys { it !in ambiguous }.mapValues { it.value.second }
     }
 
     private fun findControl(

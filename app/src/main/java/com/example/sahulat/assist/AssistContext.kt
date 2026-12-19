@@ -73,13 +73,25 @@ internal data class AssistMemory(
     val showOptions: Boolean = false,
     val previousAnswer: String? = null,
     val journey: JourneyMemory = JourneyMemory(),
+    val pendingQuestion: PendingQuestion? = null,
+    val turns: List<ConversationTurn> = emptyList(),
 ) {
+    fun rememberTurn(question: String, answer: String) =
+        if (question.length <= 240 && mayShareQuery(question) && safeExplanation(answer))
+            copy(previousAnswer = answer, turns = (turns + ConversationTurn(question, answer)).takeLast(4))
+        else this
+    fun awaiting(question: PendingQuestion?) = copy(
+        pendingQuestion = question, clarification = question?.clarification ?: Clarification.NONE,
+    )
+
     fun onScreen(context: AssistContext) = if (context.rides.isEmpty()) this else copy(
         recentRides = recentRides.filter { id -> context.rides.any { it.id == id } },
         lastRecommendation = lastRecommendation?.takeIf { id -> context.rides.any { it.id == id && it.visible } },
         journey = journey.copy(rideChoice = journey.rideChoice?.takeIf { id -> context.rides.any { it.id == id } }),
     )
 }
+
+internal data class ConversationTurn(val question: String, val answer: String)
 
 internal data class AssistDecision(
     val intent: AssistIntent,
@@ -97,6 +109,7 @@ internal data class AssistDecision(
     val considerWithoutAc: Boolean = false,
     val locateControl: Boolean = false,
     val journey: JourneyUpdate? = null,
+    val allVisibleOptions: Boolean = false,
 ) {
     fun grounded(context: AssistContext, query: String): Boolean =
         (target == null || target in context.controls) &&
@@ -112,6 +125,24 @@ internal data class AssistDecision(
                         update.budgetDelta != null || update.confirmDestination
                 } == true) &&
             (intent != AssistIntent.CLARIFY || clarification != Clarification.NONE)
+}
+
+internal fun AssistDecision.forLiveScreen(
+    original: AssistContext,
+    latest: AssistContext?,
+    changedPosition: Boolean,
+): AssistDecision? {
+    val visibleTarget = target?.takeIf {
+        !changedPosition && latest?.screen == original.screen && it in latest.controls
+    }
+    val staleRide = rides.any { id ->
+        val before = original.rides.singleOrNull { it.id == id }
+        val now = latest?.rides?.singleOrNull { it.id == id && it.visible }
+        before == null || now == null || before.fare != now.fare || before.selected != now.selected
+    }
+    val staleAction = changedPosition || staleRide
+    if (!staleAction) return copy(target = visibleTarget)
+    return explanation?.let { AssistDecision(AssistIntent.ANSWER, explanation = it) }
 }
 
 internal fun RidePreferences.applyRequest(decision: AssistDecision): RidePreferences {
@@ -133,10 +164,14 @@ internal fun explicitVoiceAction(query: String): VoiceIntent? {
     val phrase = query.lowercase(Locale.ROOT).trim().replace(Regex("""[^\p{L}\p{M}]+"""), " ").trim()
     return when (phrase) {
         "next", "next step", "what next", "what should i do next", "resume guidance",
+        "first step", "what is the first step", "what s the first step", "tell me the first step",
+        "show me the first step", "where do i start", "how do i start",
+        "what can i do", "what can i do about it", "what should i do",
         "which onscreen control should i press next", "what should i press next",
         "which button should i press next", "where should i tap next", "where should i tap", "what should i press",
         "ab kya karun", "ab kahan dabana hai", "achha ab kahan dabana hai", "aage kya",
-        "kahan dabana hai", "kahan dabaun", "اب کیا کروں", "اب کہاں دباؤں", "کہاں دباؤں",
+        "kahan dabana hai", "kahan dabaun", "pehla qadam", "pehle kya karun", "اب کیا کروں", "اب کہاں دباؤں", "کہاں دباؤں",
+        "پہلا قدم", "پہلے کیا کروں", "کہاں سے شروع کروں",
         "کہاں دبانا ہے", "کون سا بٹن دباؤں", "اگلا قدم", "رہنمائی جاری رکھیں" -> VoiceIntent.Next
         "guide me", "start guidance", "help me book a ride", "how do i book a ride", "how do i get a ride",
         "ride kaise book karun", "ride kese book karun", "سواری کیسے بک کروں", "گاڑی کیسے بک کروں",
@@ -148,6 +183,14 @@ internal fun explicitVoiceAction(query: String): VoiceIntent? {
 internal fun initialVoiceGoal(query: String): VoiceIntent? {
     val phrase = query.lowercase(Locale.ROOT).trim().trimEnd('.', '!', '?', '؟', '۔')
         .replace(Regex("""\s+"""), " ")
+    val carClause = requiredCarClause.find(phrase)
+    if (carClause != null) {
+        val rideRequest = phrase.substring(0, carClause.range.first).trimEnd(' ', ',')
+        if (initialVoiceGoal(rideRequest) == VoiceIntent.Goal(GuidanceGoal.CHEAPEST_RIDE)) {
+            return VoiceIntent.Goal(GuidanceGoal.AFFORDABLE_CAR)
+        }
+        return null
+    }
     val request = phrase.replace(
         Regex("""^(?:i (?:want|need) |mujhe |(?:مجھے|میں) (?:ایک )?|آئی (?:وانٹ|نیڈ) )(?:the |an? |اے )?"""),
         "",
@@ -162,8 +205,26 @@ internal fun initialVoiceGoal(query: String): VoiceIntent? {
         "sasti gaari chahiye", "sasti gari", "sasti gaari", "سستی گاڑی", "سستی گاڑی چاہیے",
         "سستی گاڑی چاہتا ہوں", "سستی گاڑی چاہتی ہوں", "چیپ کار", "چیپ گاڑی" ->
             VoiceIntent.Goal(GuidanceGoal.AFFORDABLE_CAR)
-        else -> null
+        else -> requestedRideGoal(phrase, query)
     }
+}
+
+private val rideRequest = Regex(
+    """^(?:please |(?:can|could|would) you )?(?:help me (?:find|get|book)|find(?: me)?|get(?: me)?|book(?: me)?|""" +
+        """i (?:want|need|would like)(?: you to)?(?: (?:to )?(?:find|get|book)(?: me)?)?)\s+""" +
+        """(?:(?:a|an|the|really|very|most) )*(?:cheap(?:est)?|affordable|lowest[- ]fare|a/c|ac) (?:ride|car)(?: please)?$""",
+)
+
+private val requiredCarClause = Regex(
+    """\s+(?:but|and) (?:(?:i )?(?:want|need|prefer) (?:a )?car|(?:it )?(?:has|needs) to be a car|""" +
+        """(?:a )?car (?:only|please)|(?:no|not a) (?:bike|motorcycle))$|""" +
+        """\s+(?:lekin|aur) (?:(?:mujhe )?(?:gari|gaari) chahiye|bike nahi)$|""" +
+        """\s+(?:لیکن|اور) (?:(?:مجھے )?گاڑی چاہیے|موٹر سائیکل نہیں)$""",
+)
+
+private fun requestedRideGoal(phrase: String, query: String): VoiceIntent.Goal? {
+    if (!rideRequest.matches(phrase)) return null
+    return localIntent(query) as? VoiceIntent.Goal
 }
 
 internal data class AssistRide(
@@ -290,17 +351,6 @@ internal fun localIntent(query: String): VoiceIntent {
     }
     return candidate
 }
-
-internal enum class SpokenControl { REPEAT, STOP_SPEAKING, PAUSE, END }
-
-internal fun spokenControl(query: String): SpokenControl? =
-    when (query.lowercase(Locale.ROOT).trim().trimEnd('.', '!', '?', '؟', '۔')) {
-        "repeat", "repeat that", "say that again", "dobara batao", "دوبارہ بتائیں" -> SpokenControl.REPEAT
-        "stop speaking", "bas chup", "بولنا بند کریں" -> SpokenControl.STOP_SPEAKING
-        "pause guidance", "guidance roko", "رہنمائی روکیں" -> SpokenControl.PAUSE
-        "end guidance", "guidance khatam karo", "رہنمائی ختم کریں" -> SpokenControl.END
-        else -> null
-    }
 
 internal fun offlineDecision(query: String, memory: AssistMemory): AssistDecision? {
     val words = query.lowercase(Locale.ROOT)

@@ -1,5 +1,6 @@
 package com.example.sahulat.overlay
 
+
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -15,6 +16,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import com.example.sahulat.R
+import com.example.sahulat.voice.VoiceLanguage
 import com.example.sahulat.assist.assistId
 import com.example.sahulat.guidance.AssistanceMode
 import com.example.sahulat.guidance.FareKind
@@ -38,6 +40,7 @@ internal class AssistantPanel(
     private val onEnd: () -> Unit,
     private val onClose: () -> Unit,
     private val onSpeak: () -> Unit,
+    private val onRetryVoice: () -> Unit,
     private val onType: () -> Unit,
     private val onEditTranscript: () -> Unit,
     private val onOnlineSettings: () -> Unit,
@@ -73,6 +76,7 @@ internal class AssistantPanel(
         val comparisonNotes: List<String>,
         val concepts: List<Int>,
         val review: List<String>,
+        val reviewWarnings: List<String>,
         val voiceMessage: String?,
         val voiceEnabled: Boolean,
         val speechPaused: Boolean,
@@ -81,6 +85,9 @@ internal class AssistantPanel(
         val hasConversation: Boolean,
         val answerRides: List<String>,
         val transcript: String?,
+        val recognitionFailed: Boolean,
+        val retryVoiceLanguage: VoiceLanguage?,
+        val alternateVoiceLanguage: VoiceLanguage?,
     )
 
     private val pale = Color.rgb(226, 245, 234)
@@ -144,6 +151,10 @@ internal class AssistantPanel(
         hasConversation: Boolean,
         answerRides: List<String>,
         transcript: String?,
+        reviewWarnings: List<String>,
+        recognitionFailed: Boolean,
+        retryVoiceLanguage: VoiceLanguage?,
+        alternateVoiceLanguage: VoiceLanguage?,
     ) {
         val recommendation = plan.advice?.option
         val unavailable = context.getString(R.string.value_unavailable)
@@ -159,15 +170,18 @@ internal class AssistantPanel(
         val updated = Presentation(
             message, status, goal, mode, continuous, hasHighlight,
             when (screen.screen) {
-                InDriveScreen.HOME, InDriveScreen.ROUTE_SELECTION -> 0
+                InDriveScreen.HOME, InDriveScreen.ROUTE_SELECTION, InDriveScreen.MAP_LOCATION -> 0
                 InDriveScreen.FARE_SELECTION, InDriveScreen.RIDE_OPTIONS ->
                     if (goal == GuidanceGoal.REVIEW || screen.selectedRide != null &&
                         (recommendation == null || recommendation.selected)) 2 else 1
-                InDriveScreen.UNKNOWN -> null
+                InDriveScreen.PAYMENT_SELECTION, InDriveScreen.RIDE_PREFERENCES -> 1
+                else -> null
             },
             fares, GuidanceExplanations.recommendationNotes(context, plan.advice),
             GuidanceExplanations.concepts(screen, mode), GuidanceExplanations.reviewValues(context, screen),
+            reviewWarnings,
             voiceMessage, voiceEnabled, speechPaused, voiceNote, onlineBusy, hasConversation, answerRides, transcript,
+            recognitionFailed, retryVoiceLanguage, alternateVoiceLanguage,
         )
         val before = presentation
         presentation = updated
@@ -176,15 +190,18 @@ internal class AssistantPanel(
                 before.status != updated.status || before.continuous != updated.continuous ||
                 before.stage != updated.stage || before.voiceEnabled != updated.voiceEnabled ||
                 before.onlineBusy != updated.onlineBusy || before.answerRides != updated.answerRides ||
+                before.recognitionFailed != updated.recognitionFailed || before.retryVoiceLanguage != updated.retryVoiceLanguage ||
                 (updated.answerRides.size > 1 && before.fares != updated.fares)
             Page.GOALS -> before?.goal != updated.goal || before.mode != updated.mode
             Page.FARES -> before?.fares != updated.fares || before.comparisonNotes != updated.comparisonNotes ||
                 before.answerRides != updated.answerRides
-            Page.REVIEW -> before?.review != updated.review || before.stage != updated.stage
+            Page.REVIEW -> before?.review != updated.review || before.reviewWarnings != updated.reviewWarnings ||
+                before.stage != updated.stage
             Page.CONTROLS -> before?.concepts != updated.concepts
             Page.MORE -> before?.status != updated.status || before.continuous != updated.continuous ||
                 before.stage != updated.stage || before.onlineBusy != updated.onlineBusy ||
-                before.hasConversation != updated.hasConversation || before.transcript != updated.transcript
+                before.hasConversation != updated.hasConversation || before.transcript != updated.transcript ||
+                before.alternateVoiceLanguage != updated.alternateVoiceLanguage
             Page.SETTINGS -> before?.clear != updated.clear || before.voiceEnabled != updated.voiceEnabled ||
                 before.speechPaused != updated.speechPaused || before.voiceNote != updated.voiceNote
         }
@@ -272,6 +289,15 @@ internal class AssistantPanel(
             return
         }
         body.addSpaced(status)
+        if (state.recognitionFailed) {
+            val retry = state.retryVoiceLanguage
+            if (retry != null) {
+                val label = if (retry == VoiceLanguage.URDU) R.string.voice_retry_urdu else R.string.voice_retry_english
+                body.addSpaced(button(context.getString(label), AssistantIcon.MIC, primary = true, onClick = onRetryVoice))
+            } else body.addSpaced(button(context.getString(R.string.ai_ask), AssistantIcon.MIC, primary = true, onClick = onSpeak))
+            body.addSpaced(button(context.getString(R.string.ai_type), AssistantIcon.HELP, onClick = onType))
+            return
+        }
         if (state.answerRides.isNotEmpty()) {
             val cards = state.answerRides.take(2).mapNotNull { id -> state.fares.firstOrNull { it.id == id } }
                 .map { fare ->
@@ -284,7 +310,9 @@ internal class AssistantPanel(
                 body.addSpaced(button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) })
             }
         }
-        body.addSpaced(button(context.getString(R.string.ai_ask), AssistantIcon.MIC, primary = true, onClick = onSpeak))
+        val speak = button(context.getString(R.string.home_speak), AssistantIcon.MIC, primary = true, onClick = onSpeak)
+        val type = button(context.getString(R.string.home_type), AssistantIcon.HELP, onClick = onType)
+        body.addSpaced(pair(speak, type))
         when {
             state.voiceEnabled && state.voiceMessage != null -> body.addSpaced(
                 button(context.getString(R.string.voice_replay), AssistantIcon.SPEAKER, onClick = onReplay),
@@ -368,6 +396,7 @@ internal class AssistantPanel(
 
     private fun reviewPage(state: Presentation) {
         if (!compact) state.stage?.let { body.addSpaced(progress(it)) }
+        state.reviewWarnings.forEach { body.addSpaced(label(16f).apply { text = it }) }
         val fields = listOf(
             R.string.panel_pickup to AssistantIcon.PIN, R.string.panel_destination to AssistantIcon.FLAG,
             R.string.panel_ride to AssistantIcon.CAR, R.string.panel_current_fare to AssistantIcon.PRICE,
@@ -389,6 +418,10 @@ internal class AssistantPanel(
                 onClick = onEditTranscript))
         }
         body.addSpaced(button(context.getString(R.string.ai_type), AssistantIcon.HELP, onClick = onType))
+        if (state.transcript != null) state.alternateVoiceLanguage?.let { language ->
+            val label = if (language == VoiceLanguage.URDU) R.string.voice_retry_urdu else R.string.voice_retry_english
+            body.addSpaced(button(context.getString(label), AssistantIcon.MIC, onClick = onRetryVoice))
+        }
         body.addSpaced(button(context.getString(R.string.panel_goals), AssistantIcon.FLAG) { show(Page.GOALS) })
         if (state.stage == 1 || state.stage == 2) {
             body.addSpaced(button(context.getString(R.string.panel_fares), AssistantIcon.PRICE) { show(Page.FARES) })

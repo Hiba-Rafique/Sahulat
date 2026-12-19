@@ -1,5 +1,6 @@
 package com.example.sahulat.assist
 
+import com.example.sahulat.R
 import com.example.sahulat.guidance.GuidanceGoal
 import com.example.sahulat.guidance.InDriveScreen
 import com.example.sahulat.voice.VoiceIntent
@@ -56,6 +57,37 @@ class ConversationPriorityTest {
         assertEquals(goal, initialVoiceGoal("آئی وانٹ اے چیپ کار۔"))
         assertEquals(goal, initialVoiceGoal("میں ایک سستی گاڑی چاہتی ہوں۔"))
         assertNull(initialVoiceGoal("Is this car cheap?"))
+    }
+
+    @Test
+    fun naturalBookingRequestsStartTheAppropriateLocalGoal() {
+        val ride = VoiceIntent.Goal(GuidanceGoal.CHEAPEST_RIDE)
+        assertEquals(ride, initialVoiceGoal("Get a cheap ride"))
+        assertEquals(ride, initialVoiceGoal("Could you find me an affordable ride?"))
+        assertEquals(ride, initialVoiceGoal("I want to book the cheapest ride"))
+        assertEquals(ride, initialVoiceGoal("Please help me find a really cheap ride."))
+        assertEquals(VoiceIntent.Goal(GuidanceGoal.AFFORDABLE_CAR), initialVoiceGoal("Can you get me a cheap car?"))
+        assertNull(initialVoiceGoal("Find me a cheap ride under 600"))
+        assertNull(initialVoiceGoal("Can you find me a cheap ride to the mall?"))
+        assertNull(initialVoiceGoal("Why did you get a cheap ride?"))
+    }
+
+    @Test
+    fun cheapRideWithAnExplicitCarRequirementRemainsCarOnly() {
+        val car = VoiceIntent.Goal(GuidanceGoal.AFFORDABLE_CAR)
+        assertEquals(car, initialVoiceGoal("I want a cheap ride but I want a car"))
+        assertEquals(car, initialVoiceGoal("Find me a cheap ride, but it has to be a car"))
+        assertEquals(car, initialVoiceGoal("Mujhe sasti ride chahiye lekin gari chahiye"))
+        assertNull(initialVoiceGoal("I want a cheap ride, but I also want a car with room for five"))
+    }
+
+    @Test
+    fun greetingsAndPassengerQuestionsHaveSpecificLocalReplies() {
+        assertEquals(R.string.assist_greeting, passengerConversation("Hi, how are you?")?.message)
+        assertEquals(R.string.assist_passenger_preference, passengerConversation("I want a ride for my mother")?.message)
+        assertEquals(R.string.assist_passenger_preference, passengerConversation("مجھے امی کے لیے سواری چاہیے۔")?.message)
+        assertNull(passengerConversation("Hi, find me a car"))
+        assertNull(passengerConversation("Get a ride for my mother for under 600 rupees"))
     }
 
     @Test fun modelProseCannotSupplyAnUnverifiedFareOrPrivateDetails() {

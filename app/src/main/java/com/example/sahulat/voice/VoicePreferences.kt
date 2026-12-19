@@ -19,9 +19,16 @@ internal enum class VoiceLanguage(val tag: String) {
 internal class VoicePreferences(context: Context) {
     private val storage = context.getSharedPreferences("voice_preferences", Context.MODE_PRIVATE)
 
-    var language: VoiceLanguage
+    var languageMode: VoiceLanguageMode
+        get() = VoiceLanguageMode.entries.firstOrNull { it.name == storage.getString("language_mode", null) }
+            ?: VoiceLanguageMode.AUTOMATIC
+        set(value) {
+            val editor = storage.edit().putString("language_mode", value.name)
+            value.fixed?.let { editor.putString("language", it.tag) }
+            editor.apply()
+        }
+    val language: VoiceLanguage
         get() = if (storage.getString("language", null) == VoiceLanguage.URDU.tag) VoiceLanguage.URDU else VoiceLanguage.ENGLISH
-        set(value) { storage.edit().putString("language", value.tag).apply() }
     var enabled: Boolean
         get() = storage.getBoolean("enabled", true)
         set(value) { storage.edit().putBoolean("enabled", value).apply() }

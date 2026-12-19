@@ -23,8 +23,11 @@ internal class VoiceSpeech(
     private data class Message(
         val sample: Boolean,
         val render: (Context) -> String,
+        val language: VoiceLanguage,
         val conversation: Boolean = false,
         val automaticKey: Any? = null,
+        val waitForSpeech: Boolean = false,
+        val valid: () -> Boolean = { true },
         val onQueued: () -> Unit = {},
     )
 
@@ -33,6 +36,7 @@ internal class VoiceSpeech(
     val availability = _availability.asStateFlow()
     private var engine: TextToSpeech? = null
     private var engineReady = false
+    var responseLanguage = preferences.language
     private val initializedAt = SystemClock.elapsedRealtime()
     private var voices = emptyMap<VoiceLanguage, Voice>()
     private var configuredVoice: String? = null
@@ -46,10 +50,16 @@ internal class VoiceSpeech(
     private var lastAutomaticKey: Any? = null
     private var scheduledKey: Any? = null
     private var scheduledMessage: Message? = null
-    private val playScheduled = Runnable {
+    private val playScheduled = Runnable { playAutomatic() }
+
+    private fun playAutomatic() {
         val message = scheduledMessage
+        if (message?.waitForSpeech == true && message.valid() && queuedSpeech != null) {
+            handler.postDelayed(playScheduled, 180L)
+            return
+        }
         cancelAutomatic()
-        if (message != null && preferences.automatic) speak(message)
+        if (message != null && !conversationPlaying && preferences.automatic) speak(message)
     }
     private var nextId = 0
     private var queuedSpeech: Pair<String, Long>? = null
@@ -170,7 +180,7 @@ internal class VoiceSpeech(
             return
         }
         val tts = engine ?: return
-        val language = preferences.language
+        val language = responseLanguage
         val voice = voices[language] ?: return
         if (warmedVoice == voice.name || !configure(tts, voice)) return
         val file = runCatching { File.createTempFile("tts-warmup-", ".wav", base.cacheDir) }.getOrNull() ?: return
@@ -203,15 +213,19 @@ internal class VoiceSpeech(
         warmupRequested = false
     }
 
-    fun automatic(key: Any?, onQueued: () -> Unit = {}, render: (Context) -> String) {
-        if (playingStep != null && playingStep != key) stop()
+    fun automatic(
+        key: Any?, onQueued: () -> Unit = {}, waitForSpeech: Boolean = false,
+        valid: () -> Boolean = { true }, render: (Context) -> String,
+    ) {
+        if (!waitForSpeech && playingStep != null && playingStep != key) stop()
         if (key == null || key == lastAutomaticKey || !preferences.enabled || !preferences.automatic || paused ||
-            conversationPlaying) {
+            conversationPlaying && !waitForSpeech) {
             cancelAutomatic()
             return
         }
-        val displayed = render(preferences.language.context(base))
-        val message = Message(false, { displayed }, automaticKey = key) {
+        val language = responseLanguage
+        val displayed = render(language.context(base))
+        val message = Message(false, { displayed }, language, automaticKey = key, waitForSpeech = waitForSpeech, valid = valid) {
             lastAutomaticKey = key
             onQueued()
         }
@@ -226,22 +240,22 @@ internal class VoiceSpeech(
     fun say(automaticKey: Any? = null, resume: Boolean = false, render: (Context) -> String) {
         if (resume) paused = false
         cancelAutomatic()
-        speak(Message(false, render, automaticKey = automaticKey) {
+        speak(Message(false, render, responseLanguage, automaticKey = automaticKey) {
             if (automaticKey != null) lastAutomaticKey = automaticKey
         })
     }
 
-    fun preview(render: (Context) -> String) = speak(Message(true, render))
+    fun preview(render: (Context) -> String) = speak(Message(true, render, preferences.language))
 
-    fun sayConversation(text: String) {
+    fun sayConversation(text: String, language: VoiceLanguage = responseLanguage) {
         paused = false
         stop()
-        speak(Message(false, { text }, conversation = true))
+        speak(Message(false, { text }, language, conversation = true))
     }
 
     fun replay(fallback: (Context) -> String) {
         paused = false
-        speak(last ?: Message(false, fallback))
+        speak(last ?: Message(false, fallback, responseLanguage))
     }
 
     fun pauseOrReplay(fallback: (Context) -> String) {
@@ -279,6 +293,10 @@ internal class VoiceSpeech(
         scheduledMessage = null
     }
 
+    fun stopAutomatic(key: Any) {
+        if (playingStep == key) stop()
+    }
+
     fun close() {
         closed = true
         clear()
@@ -287,14 +305,13 @@ internal class VoiceSpeech(
     }
 
     private fun speak(message: Message) {
-        if (closed || (!message.sample && (!preferences.enabled || paused))) return
-        val preferred = preferences.language
-        val displayed = message.render(preferred.context(base))
-        val language = speechLanguage(displayed, preferred)
-        speakLocal(message.copy(render = { displayed }), language)
+        if (closed || !message.valid() || (!message.sample && (!preferences.enabled || paused))) return
+        val displayed = message.render(message.language.context(base))
+        speakLocal(message.copy(render = { displayed }), message.language)
     }
 
     private fun speakLocal(message: Message, playbackLanguage: VoiceLanguage) {
+        if (!message.valid()) return
         if (_availability.value == SpeechAvailability.CHECKING) {
             pending = message to playbackLanguage
             return
@@ -319,7 +336,7 @@ internal class VoiceSpeech(
             clearWarmup()
             playingStep = message.automaticKey
             conversationId = id.takeIf { message.conversation }
-            if (!message.sample) last = message.copy(onQueued = {})
+            if (!message.sample && !message.waitForSpeech) last = message.copy(onQueued = {})
             message.onQueued()
         } else {
             queuedSpeech = null

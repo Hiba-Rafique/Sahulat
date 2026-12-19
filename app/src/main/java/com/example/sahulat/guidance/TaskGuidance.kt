@@ -54,6 +54,7 @@ internal object TaskGuidance {
                 }
             }
             InDriveScreen.UNKNOWN -> TaskPlan(TaskPhase.WAITING)
+            else -> TaskPlan(TaskPhase.EXPLAIN_SCREEN)
         }
         return if (goal == GuidanceGoal.UNDERSTAND && step.phase != TaskPhase.WAITING) {
             step.copy(phase = TaskPhase.EXPLAIN_SCREEN)

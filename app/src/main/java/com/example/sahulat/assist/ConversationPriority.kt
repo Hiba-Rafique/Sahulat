@@ -18,6 +18,7 @@ internal class ConversationPriority {
     private var phase = Phase.IDLE
     val holdsGuidance get() = phase != Phase.IDLE
     val answering get() = phase == Phase.ANSWER
+    val waiting get() = phase == Phase.WAITING
 
     fun begin() { phase = Phase.WAITING }
     fun answered() { phase = Phase.ANSWER }

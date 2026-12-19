@@ -24,6 +24,9 @@ private val spokenAbbreviations = mapOf(
     Regex("""(?i)\bA\s*[/.\-]?\s*C\b""") to "اے سی",
     Regex("""(?i)\bauto[ -]?accept\b""") to "آٹو ایکسپٹ",
     Regex("""(?i)\bmini\b""") to "منی",
+    Regex("""(?i)\bbudget\b""") to "بجٹ",
+    Regex("""(?i)\bcash\b""") to "کیش",
+    Regex("""(?i)\bmoto\b""") to "موٹو",
 )
 
 internal fun speechLanguage(text: String, preferred: VoiceLanguage): VoiceLanguage {

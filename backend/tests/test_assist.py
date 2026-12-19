@@ -62,6 +62,106 @@ def contextual_question():
 
 
 class RouterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_conversation_on_home_without_a_trip_or_action(self):
+        data = contextual_question()
+        data.update(query="I have never used something like this. Can you help me get comfortable?",
+                    language="en-US")
+        data["context"].update(screen="HOME", phase="SET_ROUTE", controls=[])
+        data["memory"]["turns"] = [
+            {"question": "I get anxious when I have to learn apps.",
+             "answer": "We can go through it together at your pace."},
+            {"question": "My phone number is 03001234567.", "answer": "Thanks for telling me."},
+        ]
+
+        def send(request):
+            payload = json.loads(request.content)
+            prompt = json.loads(payload["messages"][1]["content"])
+            self.assertEqual(len(prompt["memory"]["turns"]), 1)
+            self.assertNotIn("03001234567", payload["messages"][1]["content"])
+            schema = payload["response_format"]["json_schema"]["schema"]
+            self.assertIn({"type": "null"}, schema["properties"]["guidance"]["anyOf"])
+            message = {"answer": "Of course. Would you like me to explain what is on this screen?",
+                       "guidance": None}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(message)}}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+            trace = {}
+            outcome, reply = await Router((GROQ,), client).assist_traced(AssistRequest.model_validate(data), trace)
+        self.assertEqual((outcome, reply.intent, reply.target), ("ok", "ANSWER", None))
+        self.assertIn("explain", reply.answer)
+        self.assertEqual((trace["provider"], trace["attempts"], trace["result"]), ("groq", 1, "validated"))
+
+    async def test_unknown_screen_and_truncated_provider_still_allow_plain_urdu_conversation(self):
+        data = contextual_question()
+        data.update(query="Mujhe nayi app khol kar samajh nahin aa raha", language="ur-PK")
+        data["context"].update(screen="UNKNOWN", controls=[], screen_items=None)
+
+        def send(request):
+            if request.url.host.startswith("generativelanguage"):
+                return httpx.Response(200, json={"candidates": [{"finishReason": "MAX_TOKENS"}]})
+            # The helpful answer survives a made-up highlight and malformed optional guidance.
+            message = {"answer": "ضرور، میں آپ کی مدد کر سکتی ہوں۔ آپ کہاں سے شروع کرنا چاہیں گے؟",
+                       "screen_ref": "bad id", "goal": "INVENTED"}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(message)}}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+            trace = {}
+            outcome, reply = await Router((GEMINI, GROQ), client).assist_traced(AssistRequest.model_validate(data), trace)
+        self.assertEqual((outcome, reply.intent, reply.screen_ref, reply.goal), ("ok", "ANSWER", None, None))
+        self.assertEqual((trace["provider"], trace["attempts"]), ("groq", 2))
+
+    def test_unknown_screen_rejects_invented_layout_but_accepts_general_advice(self):
+        data = contextual_question()
+        data["context"].update(screen="UNKNOWN", controls=[])
+        request = AssistRequest.model_validate(data)
+        guessed, repairs = validate_decision(Decision(answer="The pickup box is at the top."), request)
+        self.assertFalse(grounded(guessed, request))
+        self.assertEqual(repairs, ["unobserved_screen_claim"])
+        uncertainty = Decision(answer="I can help you work it out. What labels do you see?")
+        checked, _ = validate_decision(uncertainty, request)
+        self.assertEqual(checked.answer, uncertainty.answer)
+
+    async def test_general_screen_uses_the_same_provider_fallback_with_compact_evidence(self):
+        data = contextual_question()
+        data["query"] = "Where is dark mode?"
+        entry = {"id": "e123456789abc", "topic": "DARK_THEME", "role": "BUTTON",
+                 "enabled": True, "selected": False, "pointable": True}
+        data["context"].update(screen="UNKNOWN", controls=[], screen_items=[entry], screen_age_ms=75)
+        seen = []
+
+        def transport(req):
+            body = json.loads(req.content)
+            if "generativelanguage" in req.url.host:
+                seen.append(json.loads(body["contents"][0]["parts"][0]["text"]))
+                return httpx.Response(403)
+            seen.append(json.loads(body["messages"][1]["content"]))
+            schema = body["response_format"]["json_schema"]["schema"]
+            self.assertEqual(set(schema["properties"]), {"answer", "screen_ref"})
+            return success(req, answer="The dark theme option is visible.", screen_ref=entry["id"])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            status, result = await Router((GEMINI, GROQ), client).assist(AssistRequest.model_validate(data))
+        self.assertEqual(status, "ok")
+        self.assertEqual(result.screen_ref, entry["id"])
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0]["memory"]["journey"]["destination"], "UNIVERSITY")
+        self.assertNotIn("bounds", json.dumps(seen))
+
+    def test_general_reference_must_be_unique_enabled_and_current(self):
+        data = contextual_question()
+        data["context"].update(screen="UNKNOWN", controls=[], screen_items=[
+            {"id": "e123456789abc", "topic": "SUPPORT", "role": "BUTTON",
+             "enabled": True, "selected": False, "pointable": True},
+            {"id": "e123456789abd", "topic": "SUPPORT", "role": "BUTTON",
+             "enabled": False, "selected": False, "pointable": False},
+        ])
+        request = AssistRequest.model_validate(data)
+        for reference in ("e123456789abc", "e123456789abd", "e123456789abe"):
+            proposed = Decision(answer="The screen shows help options.", screen_ref=reference)
+            self.assertFalse(grounded(proposed, request))
+            clean, _ = validate_decision(proposed, request)
+            self.assertIsNone(clean.screen_ref)
+
     async def test_contextual_timeout_gives_the_other_provider_a_turn_before_the_next_model(self):
         called = []
 
@@ -447,6 +547,19 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EndpointTests(unittest.TestCase):
+    def test_unknown_screen_is_accepted_without_accessibility_evidence(self):
+        class AnswerRouter:
+            async def assist(self, request):
+                return "ok", Decision(answer="Sure. What would you like help with?")
+
+        data = question()
+        data["context"].update(screen="UNKNOWN", controls=[])
+        with TestClient(create_app(AnswerRouter(), token=TOKEN)) as client:
+            response = client.post("/assist", json=data, headers=HEADERS | {"X-Sahulat-Conversation": "4"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["conversation_api"], 4)
+        self.assertEqual(response.json()["decision"]["answer"], "Sure. What would you like help with?")
+
     def test_speech_endpoint_accepts_guidance_and_rejects_private_or_oversized_text(self):
         sent = []
 

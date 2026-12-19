@@ -3,6 +3,8 @@ package com.example.sahulat.guidance
 import com.example.sahulat.accessibility.ScreenBounds
 import com.example.sahulat.accessibility.ScreenNode
 import com.example.sahulat.accessibility.ScreenSnapshot
+import com.example.sahulat.assist.initialVoiceGoal
+import com.example.sahulat.voice.followVoiceRequest
 import java.io.File
 import java.math.BigDecimal
 import javax.xml.parsers.DocumentBuilderFactory
@@ -14,6 +16,33 @@ import org.junit.Test
 import org.w3c.dom.Element
 
 class InDriveGuidanceTest {
+    @Test
+    fun typedCheapRideKeepsOneGuidanceGoalFromHomeToFare() {
+        val session = GuidanceSession()
+        session.followVoiceRequest(requireNotNull(initialVoiceGoal("Get a cheap ride")))
+        fun cueFor(fixture: String): GuidanceCue? {
+            val snapshot = readSnapshot(fixture)
+            val screen = InDriveGuidance.evaluate(snapshot, snapshot.windowBounds)
+            return session.cueFor(TaskGuidance.plan(screen, session.goal))
+        }
+
+        assertEquals(GuidanceTarget.DESTINATION, cueFor("home")?.target?.target)
+        assertEquals(GuidanceTarget.FROM, cueFor("destination")?.target?.target)
+        assertEquals(GuidanceTarget.RIDE_CARD, cueFor("fare")?.target?.target)
+        assertEquals(GuidanceGoal.CHEAPEST_RIDE, session.goal)
+    }
+
+    @Test
+    fun typedCheapRideWithCarRequirementExcludesMotorcyclesFromLiveFareComparison() {
+        val snapshot = readSnapshot("fare")
+        val screen = InDriveGuidance.evaluate(snapshot, snapshot.windowBounds)
+        val session = GuidanceSession()
+        session.followVoiceRequest(requireNotNull(initialVoiceGoal("I want a cheap ride but I want a car")))
+        val plan = TaskGuidance.plan(screen, session.goal)
+        assertEquals(Vehicle.CAR, plan.advice?.option?.vehicle)
+        assertEquals(screen.selectedRide?.key, plan.advice?.option?.key)
+    }
+
     @Test
     fun homeLabelsResolveToTheirClickableControls() {
         val snapshot = readSnapshot("home")

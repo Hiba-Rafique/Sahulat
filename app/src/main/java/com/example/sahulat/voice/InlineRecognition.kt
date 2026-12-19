@@ -19,8 +19,9 @@ internal class InlineRecognition(private val context: Context) {
 
     fun start(
         language: VoiceLanguage,
+        automatic: Boolean,
         stage: (Boolean) -> Unit,
-        result: (String) -> Unit,
+        result: (String, VoiceLanguage?) -> Unit,
         failed: (Int, Boolean) -> Unit,
     ) {
         cancel()
@@ -29,6 +30,7 @@ internal class InlineRecognition(private val context: Context) {
             return
         }
         var ready = false
+        var detected: VoiceLanguage? = null
         try {
             val voice = SpeechRecognizer.createSpeechRecognizer(context)
             recognizer = voice
@@ -49,6 +51,11 @@ internal class InlineRecognition(private val context: Context) {
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onPartialResults(partialResults: Bundle?) = Unit
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                override fun onLanguageDetection(results: Bundle) {
+                    if (recognizer === voice && Build.VERSION.SDK_INT >= 34) {
+                        detected = recognitionLanguage(results.getString(SpeechRecognizer.DETECTED_LANGUAGE))
+                    }
+                }
                 override fun onError(error: Int) = fail(error)
                 override fun onResults(results: Bundle?) {
                     if (recognizer !== voice) return
@@ -58,7 +65,7 @@ internal class InlineRecognition(private val context: Context) {
                         fail(SpeechRecognizer.ERROR_NO_MATCH)
                     } else {
                         cancel()
-                        result(text.trim().take(240))
+                        result(text.trim().take(240), detected)
                     }
                 }
             })
@@ -66,7 +73,7 @@ internal class InlineRecognition(private val context: Context) {
             timeout = Runnable { fail(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }.also {
                 handler.postDelayed(it, 15_000L)
             }
-            voice.startListening(recognizerRequest(language, context))
+            voice.startListening(recognizerRequest(language, context, automatic))
         } catch (_: RuntimeException) {
             cancel()
             failed(SpeechRecognizer.ERROR_CLIENT, ready)
@@ -83,16 +90,26 @@ internal class InlineRecognition(private val context: Context) {
     }
 }
 
-internal fun recognizerRequest(language: VoiceLanguage, context: Context) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+internal fun recognitionLanguage(tag: String?) =
+    VoiceLanguage.entries.firstOrNull { it.locale.language == tag?.substringBefore('-') }
+
+internal fun recognizerRequest(
+    language: VoiceLanguage,
+    context: Context,
+    automatic: Boolean,
+) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag)
     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     if (context.getSystemService(ConnectivityManager::class.java).activeNetwork == null) {
         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
     }
-    if (Build.VERSION.SDK_INT >= 34) {
+    if (automatic && Build.VERSION.SDK_INT >= 34) {
+        putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+        putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+            arrayListOf(language.tag, language.other.tag))
         putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
         putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
-            arrayListOf(language.tag, VoiceLanguage.entries.first { it != language }.tag))
+            arrayListOf(language.tag, language.other.tag))
     }
 }

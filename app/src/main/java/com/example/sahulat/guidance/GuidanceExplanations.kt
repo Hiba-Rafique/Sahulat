@@ -26,11 +26,13 @@ internal object GuidanceExplanations {
             GuidanceTarget.PAYMENT -> R.string.explain_cash
             GuidanceTarget.AUTO_ACCEPT -> R.string.explain_auto
             GuidanceTarget.FIND_DRIVERS -> R.string.explain_find_drivers
+            else -> target.instruction
         }
 
     fun concepts(screen: SemanticScreen, mode: AssistanceMode): List<Int> {
         val controls = screen.controls
         val topics = buildList {
+            addAll(controls.keys.filterNot { it.onlineSupported })
             if (screen.screen == InDriveScreen.HOME || screen.screen == InDriveScreen.ROUTE_SELECTION) {
                 add(GuidanceTarget.FROM)
                 add(GuidanceTarget.TO)
