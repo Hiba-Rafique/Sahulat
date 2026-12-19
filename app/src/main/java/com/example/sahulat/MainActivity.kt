@@ -123,10 +123,9 @@ class MainActivity : ComponentActivity() {
 
     private fun openInDrive() {
         try {
-            startActivity(Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-                setPackage("sinet.startup.inDriver")
-            })
+            val launch = packageManager.getLaunchIntentForPackage("sinet.startup.inDriver")
+                ?: throw ActivityNotFoundException()
+            startActivity(launch)
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, R.string.dashboard_indrive_missing, Toast.LENGTH_LONG).show()
         }
